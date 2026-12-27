@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatch-angee>=1.1,<2"]
+build-backend = "hatch_angee"
+
+[project]
+name = "angee-base"
+version = "4.0.0.dev0"
+description = "The models, fields and querysets that every Angee addon builds on"
+requires-python = ">=3.14"
+dependencies = [
+    "django>=6.1,<6.2",
+    "django-choices-field>=5.0",
+    "django-compose>=0.1.0.dev15",
+    "django-computedfields>=0.3.6",
+    "django-fsm-2>=4.3",
+    "django-sqids>=0.2.2",
+]
+dynamic = ["entry-points"]
