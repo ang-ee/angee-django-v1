@@ -12,10 +12,15 @@ class StateDescriptor(FSMFieldDescriptor):
 
 
 class StateField(FSMFieldMixin, TextChoicesField):
-    """A `TextChoices` field that changes only through `@transition` methods."""
+    """An indexed `TextChoices` field that changes only through `@transition` methods."""
 
     descriptor_class = StateDescriptor
 
     def __init__(self, *args, **kwargs):
+        kwargs.setdefault("db_index", True)
         kwargs.setdefault("protected", True)
         super().__init__(*args, **kwargs)
+
+    def deconstruct(self):
+        name, path, args, kwargs = super().deconstruct()
+        return name, path, args, kwargs | {"db_index": self.db_index, "protected": self.protected}
