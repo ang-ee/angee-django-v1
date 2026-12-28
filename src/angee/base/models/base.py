@@ -15,7 +15,7 @@ class BaseModel(PublicIdMixin, TimeStampedMixin, UserStampedMixin, StateMixin, C
 
     class Meta:
         abstract = True
-        base_manager_name = "objects"  # Related managers, such as `folder.notes`, write through it.
+        base_manager_name = "objects"
 
     @classmethod
     def check(cls, **kwargs):
@@ -24,11 +24,11 @@ class BaseModel(PublicIdMixin, TimeStampedMixin, UserStampedMixin, StateMixin, C
             *(
                 checks.Error(
                     f"{manager} does not use BaseQuerySet.",
-                    hint="Extend BaseQuerySet, or stamped and computed fields go stale on update().",
+                    hint="Extend BaseQuerySet, and list BaseModel before plain mixins, to keep bulk writes correct.",
                     obj=cls,
                     id="angee.E001",
                 )
-                for manager in cls._meta.managers
+                for manager in {*cls._meta.managers, cls._base_manager}
                 if not isinstance(manager.get_queryset(), BaseQuerySet)
             ),
         ]

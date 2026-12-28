@@ -17,6 +17,7 @@ dependencies = [
     { name = "django-compose" },
     { name = "django-computedfields" },
     { name = "django-fsm-2" },
+    { name = "django-optimistic-lock" },
     { name = "django-sqids" },
 ]
 
@@ -27,6 +28,7 @@ requires-dist = [
     { name = "django-compose", git = "https://github.com/ang-ee/django-compose.git?branch=main" },
     { name = "django-computedfields", git = "https://github.com/ang-ee/django-computedfields.git?branch=master" },
     { name = "django-fsm-2", specifier = ">=4.3" },
+    { name = "django-optimistic-lock", specifier = ">=2.0.1" },
     { name = "django-sqids", specifier = ">=0.2.2" },
 ]
 
@@ -108,6 +110,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/77/ad/00148dce898f9d79c1c97687dc2800e9db737234c3fd269676b10f29ba3a/django_fsm_2-4.3.0.tar.gz", hash = "sha256:1e47a4b29904c201df16a68208f8e337db826df1488670447d5d0ade87ae7d7f", size = 24681, upload-time = "2026-10-28T09:56:32.073Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ea/64/724c7402174f928e3d797809c90c0f2daf2d92436c107d84845c36d16366/django_fsm_2-4.3.0-py3-none-any.whl", hash = "sha256:6f578e5dda9738418bef12b94d20bcbde4751f12fbf41f7c4bdf10bff5e616a7", size = 28685, upload-time = "2026-10-28T09:56:30.785Z" },
+]
+
+[[package]]
+name = "django-optimistic-lock"
+version = "2.0.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e2/3c/5a695a0e3d3d8316b7eaab856e7d15ee4815e3f6b65c50fafa3fd129fba7/django_optimistic_lock-2.0.1.tar.gz", hash = "sha256:f69fa8796eba763fffe38753a4433aedce98e6c87e291837417bdc6425c02045", size = 9373, upload-time = "2026-12-03T18:44:20.708Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a0/f2/26dae3d2369d1850eeac5440ed01ce803d42c9dcdb1d79c4d867553e60b8/django_optimistic_lock-2.0.1-py3-none-any.whl", hash = "sha256:246956e0d7b5ba980fa0880dc8ecb2a67fd89a0e74988d6165ac345b278ff161", size = 5384, upload-time = "2026-12-03T18:44:19.857Z" },
 ]
 
 [[package]]

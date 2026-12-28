@@ -33,6 +33,7 @@ class StampedModel(models.Model):
 
     class Meta:
         abstract = True
+        base_manager_name = "objects"  # Related managers, such as `folder.notes`, write through it.
 
     @classmethod
     def update_stamps(cls):
