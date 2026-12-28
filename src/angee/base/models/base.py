@@ -15,6 +15,7 @@ class BaseModel(PublicIdMixin, TimeStampedMixin, UserStampedMixin, StateMixin, C
 
     class Meta:
         abstract = True
+        base_manager_name = "objects"  # Related managers, such as `folder.notes`, write through it.
 
     @classmethod
     def check(cls, **kwargs):

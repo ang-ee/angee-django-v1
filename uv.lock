@@ -78,7 +78,7 @@ dependencies = [
 [[package]]
 name = "django-computedfields"
 version = "0.3.6"
-source = { git = "https://github.com/ang-ee/django-computedfields.git?branch=master#ca10125d19adf4ff907c054a65df79e491049beb" }
+source = { git = "https://github.com/ang-ee/django-computedfields.git?branch=master#c5a2bdd4e2eba4df5fcd8de90d8bf7992aaf1ff8" }
 dependencies = [
     { name = "django" },
     { name = "django-fast-update" },
