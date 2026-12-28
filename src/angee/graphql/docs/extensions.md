@@ -18,11 +18,12 @@ class NoteRating(BaseModel, extends="notes.Note"):
 
 ```python
 # ratings/schema.py
+from angee.graphql.types import model_type
 from notes.models import Note
 from notes.schema import notes
 
 
-@strawberry_django.type(Note, name="NotesNote", extend=True)
+@model_type(Note, extend=True)
 class NoteRating(Rateable):
     rating: auto
 
@@ -34,7 +35,7 @@ types = [NoteRating]
 
 | Declare | Adds |
 |---|---|
-| `strawberry_django.type(..., extend=True)` | Fields, [interfaces](records.md) and directives to the type with that name |
+| `model_type(Note, extend=True)` | Fields, [interfaces](records.md) and directives to the note's type |
 | `strawberry.input(..., extend=True)` | Fields to the input of a handwritten mutation |
 | `notes.extend(...)` | Fields to the filters, sorting, groups and forms of a [resource](resources.md), or to its lines: `lines={"lines": ["discount"]}` |
 | `types` | The classes above, for the schema to pick up |

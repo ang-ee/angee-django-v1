@@ -66,3 +66,8 @@ class Mutation(folders.mutation, notes.mutation):
     publish_notes_note = method_mutation(notes, models.Note.publish)
     archive_notes_note = method_mutation(notes, models.Note.archive)
     restore_notes_note = method_mutation(notes, models.Note.restore)
+
+
+@strawberry.type
+class Subscription(folders.query, notes.query):
+    pass

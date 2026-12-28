@@ -1,13 +1,10 @@
 """Copies what a model says about itself into its GraphQL type."""
 
-from inspect import cleandoc
-
 import strawberry
 import strawberry_django
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.text import camel_case_to_spaces
-from django_compose.models import declaration_of
 from strawberry import UNSET
 from strawberry.annotation import StrawberryAnnotation
 from strawberry.types import get_object_definition
@@ -19,16 +16,14 @@ from angee.graphql.directives import Badge, Label, Reference, Resource, Widget
 def model_type(model, **kwargs):
     """`strawberry_django.type`, named after the app and model, with the facts from the model's fields."""
     fields = {field.name: field for field in model._meta.get_fields()}
-    names = {"name": type_name(model._meta.app_label, model)}
-    if (declaration := declaration_of(model)) and declaration.__doc__:
-        names["description"] = cleandoc(declaration.__doc__)
+    kwargs.setdefault("name", type_name(model._meta.app_label, model))
 
     def decorator(cls):
         for field in fields.values():
             if choices := getattr(field, "choices_enum", None):
                 choices_type(choices)
 
-        cls = strawberry_django.type(model, **names | kwargs)(cls)
+        cls = strawberry_django.type(model, **kwargs)(cls)
         for field in get_object_definition(cls, strict=True).fields:
             if field.python_name == "id":
                 field.django_name, field.type_annotation = "sqid", StrawberryAnnotation(strawberry.ID)
@@ -113,7 +108,7 @@ def describe_type(resource):
             label_plural=plural if plural != f"{label}s" else UNSET,
             icon=options.icon or UNSET,
             title_field=title or UNSET,
-            search_fields=search or UNSET,
+            search_fields=[name.replace("__", ".") for name in search] or UNSET,
             ordering=[name for name in options.ordering if name.lstrip("-") in listed["sortable"]] or UNSET,
             latest_by=options.get_latest_by or UNSET,
         ),

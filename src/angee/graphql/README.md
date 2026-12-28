@@ -64,15 +64,24 @@ notes = hasura_resource(
     groupable=["status"],
     insertable=["title", "body"],
     updatable=["title", "body", "version"],
-    live=True,
 )
+
+
+@strawberry.type
+class Query(notes.query):
+    pass
+
+
+@strawberry.type
+class Subscription(notes.query):
+    pass
 ```
 
 The client reads both from the exported schema:
 
 ```graphql
 """A note, kept in a folder."""
-type NotesNote implements Record @live @resource(name: "notes_notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"], latest_by: "updated_at") {
+type NotesNote implements Record @resource(name: "notes_notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"], latest_by: "updated_at") {
   id: ID!
   display_name: String!
   """Shown in lists and links."""
@@ -108,5 +117,5 @@ type Mutation {
 | [Extending another addon](docs/extensions.md) | Adding fields to a model and API that another addon owns |
 | [Records of any kind](docs/records.md) | Comments, tags and sharing on any model, and ids |
 | [Permissions](docs/permissions.md) | Who checks them, and which controls to show |
-| [Live updates](docs/live-updates.md) | Telling open pages what changed |
+| [Live updates](docs/live-updates.md) | Keeping open pages up to date |
 | [Clients](docs/clients.md) | Exporting and reading the schema |

@@ -38,7 +38,7 @@ class Mutation(notes.mutation):
 
 `transition()` is only for a method that changes the status.
 
-Write an ordinary function, not `async def`. Each query and mutation runs whole in one thread, also under ASGI, because a database transaction can't span several. Only subscriptions are async.
+Write an ordinary function, not `async def`. Each query and mutation runs whole in one thread, also under ASGI, because a database transaction can't span several.
 
 ## Conventions
 
@@ -70,10 +70,8 @@ The answer to every mutation names the resources it changed, and the client relo
 {"data": {...}, "extensions": {"changed": ["notes_folders", "notes_notes"]}}
 ```
 
-There is nothing to declare. It covers everything the mutation wrote, also in other addons, and values calculated from it: a new note changes `notes_folders`, because a folder shows `note_count`.
+It covers everything the mutation wrote, also in other addons, and values calculated from it: a new note changes `notes_folders`, because a folder shows `note_count`. Other people's pages use [live queries](live-updates.md).
 
 - **Calculate a value from other records with `@computed` or `annotate`,** never in a plain property. That is how the server knows what it depends on. Write `annotate` as an expression, not as a function of `info`, which can't be read in advance.
 - **Write many rows with a queryset of a `BaseModel`,** such as `update()` or `bulk_create()`. Django itself doesn't report those writes. `bulk_create()` refuses `ignore_conflicts` and `update_conflicts`, and `update()` refuses `version`.
 - **Leave Django's `ATOMIC_REQUESTS` off.** With it, nothing is saved yet when the answer is written, so `changed` is empty. Every mutation has its own transaction already.
-- **Only names are sent.** The change may include records this person can't see.
-- **Other people** hear about it through [live updates](live-updates.md).

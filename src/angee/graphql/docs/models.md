@@ -7,7 +7,7 @@ Declare a fact on the model when it is true wherever the record appears. `model_
 | Option | Says | When you leave it out |
 |---|---|---|
 | `title_field` | What names a record in links, pickers and headings. May be a calculated field or property | `title`, `name`, `label` or `display_name`, whichever comes first |
-| `search_fields` | What the search box looks in. May reach a linked record: `folder__name` | The title |
+| `search_fields` | What the search box looks in. May reach a linked record: `folder__name`, which clients see as `folder.name` | The title |
 | `icon` | The usual icon for a record. A page may use another | A generic icon |
 | `ordering` | The default order | Django's rule |
 | `verbose_name`, `verbose_name_plural` | What people call it | Django's rule |

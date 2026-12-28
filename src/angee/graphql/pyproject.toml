@@ -9,6 +9,11 @@ description = "One GraphQL API from the schema.py of every app"
 requires-python = ">=3.14"
 dependencies = [
     "angee-base",
+    "channels>=4.3",
+    "django>=6.1,<6.2",
+    "django-compose>=0.1.0.dev15",
+    "django-fsm-2>=4.3",
+    "django-optimistic-lock>=2.0.1",
     "strawberry-django-hasura>=0.15",
     "strawberry-graphql>=0.350",
     "strawberry-graphql-django>=0.99",

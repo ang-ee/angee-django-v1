@@ -28,7 +28,7 @@ Every resource has a `run_for_…` mutation:
 ```graphql
 mutation {
   run_for_notes_notes(
-    where: {folder__sqid: {_eq: "notes_folder_UkLWZg9D"}}
+    where: {folder: {id: {_eq: "notes_folder_UkLWZg9D"}}}
     mutation: "mutation($id: ID!, $version: Int!) { publish_notes_note(id: $id, version: $version) { id } }"
   ) { id total }
 }
@@ -36,7 +36,7 @@ mutation {
 
 - **The list is fixed at the start.** Records that stop matching halfway are still changed, and new ones are left alone.
 - **It runs as the person who started it,** with the same rules as when they change one record.
-- **The answer is a record** with `total`, `done` and the refused records with their reasons. Follow it with [live updates](live-updates.md).
+- **The answer is a record** with `total`, `done` and the refused records with their reasons. Follow it with a [live query](live-updates.md).
 - **It can be stopped.** What is done stays done.
 - **`@preview` isn't available here.** Count with the resource's `_aggregate` first; `@transition` says which statuses allow the change.
 
