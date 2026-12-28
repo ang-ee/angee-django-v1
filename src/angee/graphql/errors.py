@@ -28,7 +28,9 @@ def explain(error):
             error.message = "Someone else changed this while you were editing."
             error.extensions = {"code": "STALE_REVISION"}
         case ObjectDoesNotExist() as missing:
-            error.message = str(missing) or "This doesn't exist."
+            # Django raises the model's own `DoesNotExist`, with the name of the class in its text.
+            text = str(missing) if type(missing) is ObjectDoesNotExist else ""
+            error.message = text or "This doesn't exist."
             error.extensions = {"code": "NOT_FOUND"}
         case PermissionDenied() as denied:
             error.message = str(denied) or "You don't have permission to do this."

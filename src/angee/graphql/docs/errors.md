@@ -6,7 +6,7 @@ A refusal is a GraphQL error with a code. Raise Django's own exception:
 |---|---|
 | `ValidationError` | `VALIDATION`, with `validationErrors` for each field and `formErrors`. Each has a `message` and Django's `code` |
 | `PermissionDenied` | `PERMISSION_DENIED` |
-| `ObjectDoesNotExist` | `NOT_FOUND` |
+| `ObjectDoesNotExist` | `NOT_FOUND`. A model's own `DoesNotExist` always reads "This doesn't exist." |
 | `ConcurrentUpdate` | `STALE_REVISION` |
 | `TransitionNotAllowed` | `BAD_USER_INPUT` |
 | `ProtectedError`, `RestrictedError` | `BAD_USER_INPUT`: other records still use this one |
