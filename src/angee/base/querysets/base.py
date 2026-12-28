@@ -14,7 +14,7 @@ class BaseQuerySet(StampedQuerySet):
         if computed := fields & set(active_resolver.get_computedfields(self.model)):
             raise FieldError(f"Computed fields cannot be updated: {', '.join(sorted(computed))}.")
 
-        fields |= {field.name for field in self.model.stamped_fields()}
+        fields |= {field.name for field in self.model.auto_now_fields()}
         if active_resolver.get_local_mro(self.model, fields) or active_resolver.get_model_updates(self.model, fields):
             with transaction.atomic():
                 # The update may change which rows this queryset matches.

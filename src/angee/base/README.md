@@ -63,6 +63,7 @@ This is the final model, with the fields of every addon. [django-compose](https:
 
 - **Call the parent with `super().save()`,** never `super(Note, self).save()`: `Note` is the final model by then, so it would call itself.
 - **Extend with `BaseModel`,** and list `BaseModel` before plain mixins. Otherwise bulk writes would skip calculated fields; `manage.py check` refuses it.
+- **In a data migration,** `update()` leaves `updated_at` alone and calculated fields are not recalculated. Set `updated_at` yourself if the change should show, and run `manage.py updatedata` afterwards.
 - **An addon that extends another requires it** in its `pyproject.toml`.
 - **Run `manage.py compose`** after changing a model, before `makemigrations`.
 

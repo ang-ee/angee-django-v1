@@ -17,5 +17,9 @@ class VersionedMixin(ool.VersionedMixin, StampedModel):
         abstract = True
 
     @classmethod
+    def auto_now_fields(cls):
+        return [*super().auto_now_fields(), cls._meta.get_field("version")]
+
+    @classmethod
     def update_stamps(cls):
         return super().update_stamps() | {"version": F("version") + 1}

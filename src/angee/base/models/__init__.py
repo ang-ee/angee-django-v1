@@ -1,5 +1,5 @@
 from angee.base.models.base import BaseModel
-from angee.base.models.stamped import StampedModel, stamped
+from angee.base.models.stamped import StampedModel
 from angee.base.models.state import StateMixin
 from angee.base.models.time_stamped import TimeStampedMixin
 from angee.base.models.user_stamped import UserStampedMixin
@@ -12,5 +12,4 @@ __all__ = [
     "TimeStampedMixin",
     "UserStampedMixin",
     "VersionedMixin",
-    "stamped",
 ]
