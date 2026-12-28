@@ -32,7 +32,7 @@ requires-dist = [
     { name = "django-computedfields", git = "https://github.com/ang-ee/django-computedfields.git?branch=master" },
     { name = "django-fsm-2", specifier = ">=4.3" },
     { name = "django-optimistic-lock", specifier = ">=2.0.1" },
-    { name = "django-sqids", git = "https://github.com/ayushin/django-sqids.git?rev=45293f270cc9628eaee697bbdff92cdecc1c60b1" },
+    { name = "django-sqids", git = "https://github.com/ayushin/django-sqids.git?rev=1de97924062eb0f955bfba6818423cc0bb47186b" },
 ]
 
 [[package]]
@@ -247,7 +247,7 @@ wheels = [
 [[package]]
 name = "django-sqids"
 version = "0.2.2"
-source = { git = "https://github.com/ayushin/django-sqids.git?rev=45293f270cc9628eaee697bbdff92cdecc1c60b1#45293f270cc9628eaee697bbdff92cdecc1c60b1" }
+source = { git = "https://github.com/ayushin/django-sqids.git?rev=1de97924062eb0f955bfba6818423cc0bb47186b#1de97924062eb0f955bfba6818423cc0bb47186b" }
 dependencies = [
     { name = "sqids" },
 ]
