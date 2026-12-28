@@ -34,3 +34,30 @@ NoteID = Annotated[strawberry.ID, strawberry.argument(directives=[Reference(type
 - **`version`** is sent with every change to a versioned record. An outdated one is refused.
 - **A refusal** is an [error](errors.md), never a result.
 - **`@preview`** on any mutation shows what it [would do](documents.md#totals-before-saving), without doing it.
+
+## Before a delete
+
+A delete can take other records with it. Every resource says which, for one record, a selection or everything that matches a filter, and deletes nothing:
+
+```graphql
+{ notes_folders_delete_preview(where: {id: {_eq: "notes_folder_UkLWZg9D"}}) {
+  deletes { type count }
+  blocked { type count }
+} }
+```
+
+`blocked` counts the records that still use one of these, so Django would refuse the delete. Both come from Django's own `Collector`, which also does the real delete.
+
+## After a change
+
+The answer to every mutation names the resources it changed, and the client reloads what it shows of them:
+
+```json
+{"data": {...}, "extensions": {"changed": ["notes_folders", "notes_notes"]}}
+```
+
+There is nothing to declare. It covers everything the mutation wrote, also in other addons, and values calculated from it: a new note changes `notes_folders`, because a folder shows `note_count`.
+
+- **Calculate a value from other records with `@computed` or `annotate`,** never in a plain property. That is how the server knows what it depends on.
+- **Only names are sent.** The change may include records this person can't see.
+- **Other people** hear about it through [live updates](live-updates.md).

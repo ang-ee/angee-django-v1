@@ -10,6 +10,7 @@
 | `insertable`, `updatable`, or `writable` for both | `notes_notes_insert_input`, `notes_notes_set_input`; required fields end in `!` |
 | `filterable_aliases`, `sortable_aliases` | The same, for calculated values such as "overdue" |
 | `live=True` | The `notes_notes_changed` subscription, and `@live` on the type |
+| Deleting is allowed | `notes_notes_delete_preview`: [what a delete takes with it](mutations.md#before-a-delete) |
 | A list inside a record | `limit`, `where` and `order_by`, as on the main list |
 
 ## Names
