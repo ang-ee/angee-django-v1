@@ -7,17 +7,17 @@ from strawberry_django_hasura import hasura_resource
 
 from examples.notes import models
 
-strawberry.enum(models.Note.Status, name="NoteStatus")
+strawberry.enum(models.Note.Status, name="NotesNoteStatus")
 
 
-@strawberry_django.type(models.Folder)
+@strawberry_django.type(models.Folder, name="NotesFolder")
 class Folder:
     id: strawberry.ID = strawberry_django.field(field_name="sqid")
     name: auto
     note_count: int = strawberry_django.field(annotate=Count("notes"))
 
 
-@strawberry_django.type(models.Note)
+@strawberry_django.type(models.Note, name="NotesNote")
 class Note:
     id: strawberry.ID = strawberry_django.field(field_name="sqid")
     folder: Folder | None
@@ -33,7 +33,7 @@ class Note:
 folders = hasura_resource(
     Folder,
     model=models.Folder,
-    name="folders",
+    name="notes_folders",
     id_column="sqid",
     filterable=["id", "name"],
     sortable=["name"],
@@ -45,7 +45,7 @@ folders = hasura_resource(
 notes = hasura_resource(
     Note,
     model=models.Note,
-    name="notes",
+    name="notes_notes",
     id_column="sqid",
     filterable=["id", "folder__sqid", "title", "status", "updated_at"],
     sortable=["title", "word_count", "updated_at"],
@@ -73,13 +73,13 @@ class Query(folders.query, notes.query):
 @strawberry.type
 class Mutation(folders.mutation, notes.mutation):
     @strawberry.mutation
-    def publish_note(self, info: Info, id: strawberry.ID) -> Note | None:
+    def publish_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
         return change(info, id, models.Note.publish)
 
     @strawberry.mutation
-    def archive_note(self, info: Info, id: strawberry.ID) -> Note | None:
+    def archive_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
         return change(info, id, models.Note.archive)
 
     @strawberry.mutation
-    def restore_note(self, info: Info, id: strawberry.ID) -> Note | None:
+    def restore_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
         return change(info, id, models.Note.restore)
