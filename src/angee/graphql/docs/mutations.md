@@ -47,6 +47,7 @@ Write an ordinary function, not `async def`. Each query and mutation runs whole 
 - **Results may always be `null`,** so one refused mutation doesn't empty the answers of the others.
 - **`version`** is required with every change to a versioned record, and in its update form. An outdated one is refused.
 - **A refusal** is an [error](errors.md), never a result.
+- **`@idempotent`,** which does a mutation once however often it is sent, is deferred. It is started in [provenance](../../provenance/README.md).
 - **`@preview`** on any mutation shows what it [would do](documents.md#totals-before-saving), without doing it.
 
 ## Before a delete

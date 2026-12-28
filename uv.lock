@@ -6,6 +6,7 @@ requires-python = ">=3.14"
 members = [
     "angee-base",
     "angee-graphql",
+    "angee-provenance",
     "angee-server",
     "examples-notes",
 ]
@@ -60,6 +61,27 @@ requires-dist = [
     { name = "django-fsm-2", specifier = ">=4.3" },
     { name = "django-optimistic-lock", specifier = ">=2.0.1" },
     { name = "strawberry-django-hasura", editable = "../strawberry-django-hasura" },
+    { name = "strawberry-graphql", editable = "../strawberry" },
+    { name = "strawberry-graphql-django", editable = "../strawberry-django" },
+]
+
+[[package]]
+name = "angee-provenance"
+version = "4.0.0.dev0"
+source = { editable = "src/angee/provenance" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "angee-graphql" },
+    { name = "django" },
+    { name = "strawberry-graphql" },
+    { name = "strawberry-graphql-django" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-graphql", editable = "src/angee/graphql" },
+    { name = "django", specifier = ">=6.1,<6.2" },
     { name = "strawberry-graphql", editable = "../strawberry" },
     { name = "strawberry-graphql-django", editable = "../strawberry-django" },
 ]
