@@ -7,10 +7,12 @@ from importlib import import_module
 import strawberry
 from channels.db import database_sync_to_async
 from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import module_has_submodule
 from graphql import GraphQLError, OperationType, get_operation_ast, parse
 from strawberry.extensions import QueryDepthLimiter
 from strawberry.tools import merge_types
+from strawberry.types import get_object_definition
 from strawberry_django.optimizer import DjangoOptimizerExtension
 from strawberry_django_hasura import HasuraResource, hasura_config
 
@@ -65,8 +67,16 @@ modules = [
     if app.name != __package__ and module_has_submodule(app.module, "schema")
 ]
 
+types = [type_ for module in modules for type_ in getattr(module, "types", [])]
+
 found = {id(value): value for module in modules for value in vars(module).values()}
-describe([value for value in found.values() if isinstance(value, HasuraResource)])
+# Rows without a table have a resource without a model.
+describe([value for value in found.values() if isinstance(value, HasuraResource) and value.options])
+
+for value in found.values():
+    definition = get_object_definition(value)
+    if definition and definition.extend and value not in types:
+        raise ImproperlyConfigured(f"Add {value.__name__} to `types` in {value.__module__}, or it extends nothing.")
 
 
 def roots(name):
@@ -75,11 +85,14 @@ def roots(name):
     return merge_types(name, found) if found else None
 
 
+if not (query := roots("Query")):
+    raise ImproperlyConfigured("No app has a `Query` in its `schema.py`, and GraphQL needs one.")
+
 schema = Schema(
-    query=roots("Query"),
+    query=query,
     mutation=roots("Mutation"),
     subscription=roots("Subscription"),
-    types=[type_ for module in modules for type_ in getattr(module, "types", [])],
+    types=types,
     config=hasura_config(),
     directives=[preview],
     extensions=[ChangedExtension, PreviewExtension, DjangoOptimizerExtension, lambda: QueryDepthLimiter(max_depth=10)],

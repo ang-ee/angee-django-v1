@@ -38,7 +38,7 @@ types = [NoteRating]
 | `model_type(Note, extend=True)` | Fields, [interfaces](records.md) and directives to the note's type |
 | `strawberry.input(..., extend=True)` | Fields to the input of a handwritten mutation |
 | `notes.extend(...)` | Fields to the filters, sorting, groups and forms of a [resource](resources.md), or to its lines: `lines={"lines": ["discount"]}` |
-| `types` | The classes above, for the schema to pick up |
+| `types` | The classes above, for the schema to pick up. A forgotten one is refused |
 
 The client sees one type, as if the owner had declared it all:
 

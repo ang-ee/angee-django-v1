@@ -4,6 +4,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
+from django.db.models.expressions import OrderBy
 from django.utils.text import camel_case_to_spaces
 from strawberry import UNSET
 from strawberry.annotation import StrawberryAnnotation
@@ -19,15 +20,17 @@ def model_type(model, **kwargs):
     kwargs.setdefault("name", type_name(model._meta.app_label, model))
 
     def decorator(cls):
-        for field in fields.values():
-            if choices := getattr(field, "choices_enum", None):
-                choices_type(choices)
-
         cls = strawberry_django.type(model, **kwargs)(cls)
         for field in get_object_definition(cls, strict=True).fields:
-            if field.python_name == "id":
+            name = getattr(field, "django_name", None)  # A plain Strawberry field has none.
+            if field.python_name == name == "id":
+                if "sqid" not in fields:
+                    raise ImproperlyConfigured(
+                        f"{model._meta.label} has no `sqid`. Name the field that clients may see as its id: "
+                        '`id: strawberry.ID = strawberry_django.field(field_name="uuid")`.'
+                    )
                 field.django_name, field.type_annotation = "sqid", StrawberryAnnotation(strawberry.ID)
-            elif model_field := fields.get(field.django_name):
+            elif model_field := fields.get(name):
                 field.directives = [*field.directives, *field_directives(model_field)]
         return cls
 
@@ -41,11 +44,18 @@ def field_directives(field):
         yield Widget(name=widget)
 
 
-def choices_type(choices):
+def name_enums():
+    """Make an enum of the choices of every model, before anything else gives them a name."""
+    for model in apps.get_models():
+        for field in model._meta.fields:
+            choices = getattr(field, "choices_enum", None)
+            if choices and not hasattr(choices, "__strawberry_definition__"):
+                app = apps.get_containing_app_config(choices.__module__) or model._meta.app_config
+                choices_type(choices, app.label)
+
+
+def choices_type(choices, app):
     """Make an enum of Django choices, with their labels as descriptions and their tones as badges."""
-    if hasattr(choices, "__strawberry_definition__"):
-        return
-    app = apps.get_containing_app_config(choices.__module__).label
     strawberry.enum(choices, name=type_name(app, choices))
     for value, choice in zip(choices.__strawberry_definition__.values, choices, strict=True):
         value.description = str(choice.label)
@@ -74,11 +84,10 @@ def describe(resources):
 
 def describe_form(form, model, types):
     """Add `@reference` to the links in a form."""
+    links = {field.name: field.related_model for field in (*model._meta.fields, *model._meta.many_to_many)}
     for field in get_object_definition(form, strict=True).fields if form else ():
-        if field.python_name != "id":
-            linked = model._meta.get_field(field.python_name).related_model
-            if linked in types:
-                field.directives = [*field.directives, Reference(type=types[linked])]
+        if (linked := links.get(field.python_name)) in types:
+            field.directives = [*field.directives, Reference(type=types[linked])]
 
 
 def require_version(resource):
@@ -90,15 +99,18 @@ def require_version(resource):
 
 
 def describe_type(resource):
+    """Add `@resource` to the type, with the names a client can use."""
     options, listed = resource.options["model"]._meta, resource.options
-    title = options.title_field
+    definition = get_object_definition(resource.node_type, strict=True)
+    shown = [field.python_name for field in definition.fields]
+    title = options.title_field if options.title_field in shown else None
     search = options.search_fields or [name for name in [title] if name in listed["filterable"]]
     if missing := set(search) - set(listed["filterable"]):
         raise ImproperlyConfigured(f"{resource.name} must list its search fields as filterable: {sorted(missing)}")
 
     label, plural = str(options.verbose_name), str(options.verbose_name_plural)
     default = camel_case_to_spaces(options.object_name)
-    definition = get_object_definition(resource.node_type, strict=True)
+    ordering = [name for name in map(order_name, options.ordering) if name.lstrip("-") in listed["sortable"]]
     definition.directives = [
         *definition.directives,
         Resource(
@@ -109,7 +121,14 @@ def describe_type(resource):
             icon=options.icon or UNSET,
             title_field=title or UNSET,
             search_fields=[name.replace("__", ".") for name in search] or UNSET,
-            ordering=[name for name in options.ordering if name.lstrip("-") in listed["sortable"]] or UNSET,
-            latest_by=options.get_latest_by or UNSET,
+            ordering=ordering or UNSET,
+            latest_by=options.get_latest_by if options.get_latest_by in shown else UNSET,
         ),
     ]
+
+
+def order_name(order):
+    """Return `-title` for `F("title").desc()`, and an empty name for an order that isn't by one field."""
+    if isinstance(order, OrderBy):
+        return f"-{order_name(order.expression)}" if order.descending else order_name(order.expression)
+    return order if isinstance(order, str) else getattr(order, "name", "")

@@ -27,6 +27,7 @@ Every name starts with its app, so two apps can both have a `Folder`:
 | Id | `notes_folder_UkLWZg9D` |
 
 - Fields, arguments and operations are snake_case, as in Django.
+- `id: auto` is the `sqid` of a `BaseModel`. For another model, name the field that clients may see: `id: strawberry.ID = strawberry_django.field(field_name="uuid")`.
 - An interface is shared by many apps, so it has no app in its name: `Commentable`.
 - Enums use member names (`DRAFT`) everywhere, also in filters.
 - A group has its filter's name in capitals, so `STATUS` filters on `status`.

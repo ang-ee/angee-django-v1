@@ -11,7 +11,7 @@ from angee.base.models import VersionedMixin
 from angee.graphql.directives import Reference, Transition
 
 
-def method_mutation(resource, method, *, directives=(), **kwargs):
+def method_mutation(resource, method, *, directives=()):
     """Return a mutation that calls a model method on one record of a resource."""
     node = resource.node_type
     reference = Reference(type=get_object_definition(node, strict=True).name)
@@ -27,7 +27,8 @@ def method_mutation(resource, method, *, directives=(), **kwargs):
         directives = [transition(method), *directives]
     return strawberry.mutation(
         change_version if issubclass(resource.options["model"], VersionedMixin) else change,
-        **{"description": getdoc(method), "directives": directives} | kwargs,
+        description=getdoc(method),
+        directives=directives,
     )
 
 

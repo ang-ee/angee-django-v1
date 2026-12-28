@@ -9,7 +9,7 @@ from angee.base.choices import Tone
 strawberry.enum(Tone)
 
 
-@strawberry.schema_directive(locations=[Location.OBJECT], name="resource")
+@strawberry.schema_directive(locations=[Location.OBJECT], name="resource", repeatable=True)
 class Resource:
     """The lists and forms of this type are named `name`. The rest is the model's `class Meta`."""
 

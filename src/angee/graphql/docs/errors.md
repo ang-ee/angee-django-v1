@@ -12,4 +12,6 @@ A refusal is a GraphQL error with a code. Raise Django's own exception:
 | `ProtectedError`, `RestrictedError` | `BAD_USER_INPUT`: other records still use this one |
 | Anything else | `INTERNAL`: logged, and its details hidden from the client |
 
+A `GraphQLError` of your own counts as "anything else", unless it has a code in `extensions`.
+
 A method that refuses says why: `raise ValidationError("Add a title first.", code="no_title")`. `TransitionNotAllowed` only says that the status doesn't allow it.
