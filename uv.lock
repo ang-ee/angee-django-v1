@@ -41,6 +41,7 @@ source = { editable = "src/angee/graphql" }
 dependencies = [
     { name = "angee-base" },
     { name = "strawberry-django-hasura" },
+    { name = "strawberry-graphql" },
     { name = "strawberry-graphql-django" },
 ]
 
@@ -48,7 +49,8 @@ dependencies = [
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "strawberry-django-hasura", editable = "../strawberry-django-hasura" },
-    { name = "strawberry-graphql-django", specifier = ">=0.99" },
+    { name = "strawberry-graphql", editable = "../strawberry" },
+    { name = "strawberry-graphql-django", editable = "../strawberry-django" },
 ]
 
 [[package]]
@@ -341,7 +343,7 @@ dev = [
 [[package]]
 name = "strawberry-graphql"
 version = "0.350.0"
-source = { registry = "https://pypi.org/simple" }
+source = { editable = "../strawberry" }
 dependencies = [
     { name = "cross-web" },
     { name = "graphql-core" },
@@ -349,23 +351,155 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/89/54/6d2c377e44b35b9f1953bc7279008387975be74ae41d3642298e04c3778a/strawberry_graphql-0.350.0.tar.gz", hash = "sha256:8dcfb8f635a91242cb3ec7a92409cdf819748efaf11f4797500669f7501a3fb3", size = 295442, upload-time = "2026-12-24T22:55:14.186Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/b4/0e22777ecacf51a330100f2322816b2a7d25562a12b07f15beec64447cc1/strawberry_graphql-0.350.0-py3-none-any.whl", hash = "sha256:69acc71b139830d183418b9b4d43d31face412efdfc1a7fe3b96009944f8773a", size = 410353, upload-time = "2026-12-24T22:55:11.5Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", marker = "extra == 'aiohttp'", specifier = ">=3.7.4.post0,<4" },
+    { name = "asgiref", marker = "extra == 'channels'", specifier = ">=3.2" },
+    { name = "asgiref", marker = "extra == 'django'", specifier = ">=3.2" },
+    { name = "chalice", marker = "extra == 'chalice'", specifier = ">=1.22" },
+    { name = "channels", marker = "extra == 'channels'", specifier = ">=4.0.0" },
+    { name = "cross-web", specifier = ">=0.6.0" },
+    { name = "django", marker = "extra == 'channels'", specifier = ">=5.2" },
+    { name = "django", marker = "extra == 'django'", specifier = ">=5.2" },
+    { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.65.2" },
+    { name = "flask", marker = "extra == 'flask'", specifier = ">=1.1" },
+    { name = "graphql-core", specifier = ">=3.3.0,<3.4.0" },
+    { name = "libcst", marker = "extra == 'cli'", specifier = ">=1.9.0" },
+    { name = "libcst", marker = "extra == 'debug'", specifier = ">=1.9.0" },
+    { name = "litestar", marker = "extra == 'litestar'", specifier = ">=2" },
+    { name = "opentelemetry-api", marker = "extra == 'opentelemetry'", specifier = "<2" },
+    { name = "opentelemetry-sdk", marker = "extra == 'opentelemetry'", specifier = "<2" },
+    { name = "packaging", specifier = ">=23" },
+    { name = "protobuf", marker = "extra == 'apollo-federation'", specifier = ">=3.20" },
+    { name = "pydantic", marker = "extra == 'pydantic'", specifier = ">1.6.1" },
+    { name = "pygments", marker = "extra == 'cli'", specifier = ">=2.3" },
+    { name = "pyinstrument", marker = "extra == 'pyinstrument'", specifier = ">=4.0.0" },
+    { name = "python-dateutil", specifier = ">=2.7" },
+    { name = "python-multipart", marker = "extra == 'asgi'", specifier = ">=0.0.7" },
+    { name = "python-multipart", marker = "extra == 'cli'", specifier = ">=0.0.7" },
+    { name = "python-multipart", marker = "extra == 'fastapi'", specifier = ">=0.0.7" },
+    { name = "quart", marker = "extra == 'quart'", specifier = ">=0.19.3" },
+    { name = "rich", marker = "extra == 'cli'", specifier = ">=12.0.0" },
+    { name = "rich", marker = "extra == 'debug'", specifier = ">=12.0.0" },
+    { name = "sanic", marker = "extra == 'sanic'", specifier = ">=20.12.2" },
+    { name = "starlette", marker = "extra == 'asgi'", specifier = ">=0.18.0" },
+    { name = "starlette", marker = "extra == 'cli'", specifier = ">=0.18.0" },
+    { name = "typer", marker = "extra == 'cli'", specifier = ">=0.12.4" },
+    { name = "typing-extensions", specifier = ">=4.14.0" },
+    { name = "uvicorn", marker = "extra == 'cli'", specifier = ">=0.11.6" },
+    { name = "websockets", marker = "extra == 'cli'", specifier = ">=15.0.1,<17" },
+]
+provides-extras = ["aiohttp", "asgi", "debug", "django", "channels", "flask", "quart", "apollo-federation", "opentelemetry", "pydantic", "sanic", "fastapi", "chalice", "cli", "litestar", "pyinstrument"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "asgiref", specifier = ">=3.2,<4.0" },
+    { name = "codeflash", marker = "python_full_version < '3.15'", specifier = ">=0.19.1" },
+    { name = "email-validator", specifier = ">=1.1.3,<3.0.0" },
+    { name = "freezegun", specifier = ">=1.2.1,<2.0.0" },
+    { name = "inline-snapshot", specifier = ">=0.31.1,<0.36.0" },
+    { name = "libcst", specifier = ">=1.9.0,<2.0.0" },
+    { name = "markupsafe", specifier = "~=3.0.3" },
+    { name = "mypy", specifier = ">=1.15.0,<3.0.0" },
+    { name = "nox", specifier = ">=2025.11.12,<2026.8.0" },
+    { name = "opentelemetry-api", specifier = "<2" },
+    { name = "opentelemetry-sdk", specifier = "<2" },
+    { name = "pre-commit" },
+    { name = "protobuf", specifier = ">=7.34.1,<8.0.0" },
+    { name = "pygments", specifier = ">=2.3,<3.0" },
+    { name = "pyinstrument", specifier = ">=4.0.0" },
+    { name = "pyright", specifier = "~=1.1.408" },
+    { name = "pytest", specifier = ">=9.0.2,<9.2.0" },
+    { name = "pytest-asyncio", specifier = ">=1.3,<1.5" },
+    { name = "pytest-codspeed", specifier = ">=4.2.0" },
+    { name = "pytest-cov", specifier = ">=7.0,<7.2" },
+    { name = "pytest-emoji", specifier = ">=0.2.0,<0.3.0" },
+    { name = "pytest-mock", specifier = ">=3.10,<4.0" },
+    { name = "pytest-snapshot", specifier = ">=0.9.0,<0.10.0" },
+    { name = "pytest-test-groups", specifier = ">=1.2.1,<2.0.0" },
+    { name = "pytest-xdist", extras = ["psutil"], specifier = ">=3.1.0,<4.0.0" },
+    { name = "python-multipart", specifier = ">=0.0.7" },
+    { name = "rich", specifier = ">=12.5.1" },
+    { name = "ruff", specifier = ">=0.14.1,<0.17.0" },
+    { name = "sanic-testing", specifier = "~=24.6.0" },
+    { name = "typer", specifier = ">=0.12.4" },
+    { name = "types-aiofiles", specifier = "~=25.1.0.20251011" },
+    { name = "types-certifi", specifier = ">=2021.10.8,<2022.0.0" },
+    { name = "types-chardet", specifier = ">=5.0.4,<6.0.0" },
+    { name = "types-deprecated", specifier = ">=1.2.15.20241117,<2.0.0.0" },
+    { name = "types-freezegun", specifier = ">=1.1.9,<2.0.0" },
+    { name = "types-protobuf", specifier = ">=6.32.1.20251210,<7.34.2.0" },
+    { name = "types-python-dateutil", specifier = ">=2.8.19,<3.0.0" },
+    { name = "types-pyyaml", specifier = ">=6.0.12.20240917,<7.0.0.0" },
+    { name = "types-six", specifier = ">=1.17.0.20250403,<2.0.0.0" },
+    { name = "types-toml", specifier = ">=0.10.8,<0.11.0" },
+    { name = "types-typed-ast", specifier = ">=1.5.8,<2.0.0" },
+    { name = "types-ujson", specifier = ">=5.10.0.20250326,<6.0.0.0" },
+]
+integrations = [
+    { name = "aiohttp", specifier = ">=3.7.4.post0,<4.0.0" },
+    { name = "chalice", specifier = ">=1.22,<2.0" },
+    { name = "channels", specifier = ">=4.0.0,<5.0.0" },
+    { name = "daphne", specifier = ">=4.0.0,<5.0.0" },
+    { name = "django", specifier = ">=5.2" },
+    { name = "fastapi", extras = ["standard-no-fastapi-cloud-cli"], specifier = ">=0.116.0" },
+    { name = "flask", specifier = ">=1.1" },
+    { name = "litestar", specifier = ">=2" },
+    { name = "pydantic", specifier = ">=2.0" },
+    { name = "pytest-aiohttp", specifier = ">=1.0.3,<2.0.0" },
+    { name = "pytest-django", specifier = ">=4.5,<5.0" },
+    { name = "quart", specifier = ">=0.19.3" },
+    { name = "sanic", specifier = ">=20.12.2" },
+    { name = "starlette", specifier = ">=0.13.6" },
+    { name = "uvicorn", specifier = ">=0.11.6" },
 ]
 
 [[package]]
 name = "strawberry-graphql-django"
 version = "0.99.4"
-source = { registry = "https://pypi.org/simple" }
+source = { editable = "../strawberry-django" }
 dependencies = [
     { name = "asgiref" },
     { name = "django" },
     { name = "strawberry-graphql" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4a/e2/51c87046a2801cda7bd8e7085c424a04e54176b666ddb20429f2cd369afd/strawberry_graphql_django-0.99.4.tar.gz", hash = "sha256:3b341fa24681d4ab070e394fd76ca065ff1c2c9fd34c2a4b2bc24ef94e5f9f9f", size = 101051, upload-time = "2026-12-14T17:55:30.655Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e7/a9/e75cda1d66e72d4bb95a4f6a9450b7ba765155c101ebf110275c62973b73/strawberry_graphql_django-0.99.4-py3-none-any.whl", hash = "sha256:4570c81a5e69746195406aad6516bb89c27e81bb9d62f7b4a8a9310c4e1fac1f", size = 124889, upload-time = "2026-12-14T17:55:29.479Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "asgiref", specifier = ">=3.8" },
+    { name = "django", specifier = ">=5.2" },
+    { name = "django-choices-field", marker = "extra == 'enum'", specifier = ">=2.2.2" },
+    { name = "django-debug-toolbar", marker = "extra == 'debug-toolbar'", specifier = ">=6.0.0" },
+    { name = "django-polymorphic", marker = "extra == 'polymorphic'", specifier = ">=4.0.0" },
+    { name = "strawberry-graphql", specifier = ">=0.330.3" },
+]
+provides-extras = ["debug-toolbar", "enum", "polymorphic"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "channels", specifier = ">=3.0.5" },
+    { name = "django-choices-field", specifier = ">=3.1.0" },
+    { name = "django-debug-toolbar", specifier = ">=6.0.0" },
+    { name = "django-guardian", specifier = ">=3.2.0" },
+    { name = "django-model-utils", specifier = ">=5.0.0" },
+    { name = "django-polymorphic", specifier = ">=4.0.0" },
+    { name = "django-tree-queries", specifier = ">=0.23.0" },
+    { name = "django-types", specifier = ">=0.22.0" },
+    { name = "factory-boy", specifier = ">=3.2.1" },
+    { name = "pillow", specifier = ">=12.0.0" },
+    { name = "psycopg", specifier = ">=3.2.10" },
+    { name = "psycopg-binary", specifier = ">=3.2.10" },
+    { name = "pytest", specifier = ">=9.0.1" },
+    { name = "pytest-asyncio", specifier = ">=1.0.0" },
+    { name = "pytest-cov", specifier = ">=7.0.0" },
+    { name = "pytest-django", specifier = ">=4.1.0" },
+    { name = "pytest-mock", specifier = ">=3.5.1" },
+    { name = "pytest-snapshot", specifier = ">=0.9.0" },
+    { name = "pytest-watch", specifier = ">=4.2.0" },
+    { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "ruff", specifier = ">=0.15.17" },
+    { name = "setuptools", specifier = ">=80.1.0" },
 ]
 
 [[package]]

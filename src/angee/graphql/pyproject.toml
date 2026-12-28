@@ -10,6 +10,7 @@ requires-python = ">=3.14"
 dependencies = [
     "angee-base",
     "strawberry-django-hasura>=0.15",
+    "strawberry-graphql>=0.350",
     "strawberry-graphql-django>=0.99",
 ]
 dynamic = ["entry-points"]

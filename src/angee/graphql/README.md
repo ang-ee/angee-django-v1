@@ -101,6 +101,7 @@ type Mutation {
 | [Resources](docs/resources.md) | Lists, filters, totals and forms, and how things are named |
 | [Mutations](docs/mutations.md) | Changes beyond create, update and delete |
 | [Errors](docs/errors.md) | How a refusal reaches the client |
+| [Extending another addon](docs/extensions.md) | Adding fields to a model and API that another addon owns |
 | [Records of any kind](docs/records.md) | Comments, tags and sharing on any model, and ids |
 | [Permissions](docs/permissions.md) | Who checks them, and which controls to show |
 | [Live updates](docs/live-updates.md) | Telling open pages what changed |

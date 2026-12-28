@@ -1,4 +1,4 @@
-"""The project's GraphQL schema, made from the `Query` and `Mutation` in each app's `schema.py`."""
+"""The project's GraphQL schema, made from the `Query`, `Mutation` and `types` in each app's `schema.py`."""
 
 from importlib import import_module
 
@@ -18,8 +18,9 @@ modules = [
 ]
 
 schema = Schema(
-    query=merge_types("Query", tuple(module.Query for module in modules)),
-    mutation=merge_types("Mutation", tuple(module.Mutation for module in modules)),
+    query=merge_types("Query", tuple(module.Query for module in modules if hasattr(module, "Query"))),
+    mutation=merge_types("Mutation", tuple(module.Mutation for module in modules if hasattr(module, "Mutation"))),
+    types=[type_ for module in modules for type_ in getattr(module, "types", [])],
     config=hasura_config(),
     extensions=[DjangoOptimizerExtension, lambda: QueryDepthLimiter(max_depth=10)],
 )
