@@ -36,7 +36,7 @@ types = [NoteRating]
 |---|---|
 | `strawberry_django.type(..., extend=True)` | Fields, [interfaces](records.md) and directives to the type with that name |
 | `strawberry.input(..., extend=True)` | Fields to the input of a handwritten mutation |
-| `notes.extend(...)` | Fields to the filters, sorting, groups and forms of a [resource](resources.md) |
+| `notes.extend(...)` | Fields to the filters, sorting, groups and forms of a [resource](resources.md), or to its lines: `lines={"lines": ["discount"]}` |
 | `types` | The classes above, for the schema to pick up |
 
 The client sees one type, as if the owner had declared it all:

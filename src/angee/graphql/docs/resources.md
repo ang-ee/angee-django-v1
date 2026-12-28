@@ -8,6 +8,7 @@
 | `filterable`, `sortable` | `notes_notes_bool_exp`, `notes_notes_order_by` |
 | `aggregatable`, `groupable` | `notes_notes_aggregate`, `notes_notes_groups` |
 | `insertable`, `updatable`, or `writable` for both | `notes_notes_insert_input`, `notes_notes_set_input`; required fields end in `!` |
+| `lines` | The [lines of a document](documents.md) in its forms, saved with it |
 | `filterable_aliases`, `sortable_aliases` | The same, for calculated values such as "overdue" |
 | `live=True` | The `notes_notes_changed` subscription, and `@live` on the type |
 | Deleting is allowed | `notes_notes_delete_preview`: [what a delete takes with it](mutations.md#before-a-delete) |

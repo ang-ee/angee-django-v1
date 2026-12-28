@@ -38,12 +38,14 @@ class Mutation(notes.mutation):
 
 `transition()` is only for a method that changes the status.
 
+Write an ordinary function, not `async def`. Each query and mutation runs whole in one thread, also under ASGI, because a database transaction can't span several. Only subscriptions are async.
+
 ## Conventions
 
 - **Names** start with the verb, then the app and model: `publish_notes_note`.
 - **The result** is the record that was changed or created, or `null` when this person may no longer see it. When the answer isn't a record, such as a connection test, it is a small type of its own.
 - **Results may always be `null`,** so one refused mutation doesn't empty the answers of the others.
-- **`version`** is sent with every change to a versioned record. An outdated one is refused.
+- **`version`** is required with every change to a versioned record, and in its update form. An outdated one is refused.
 - **A refusal** is an [error](errors.md), never a result.
 - **`@preview`** on any mutation shows what it [would do](documents.md#totals-before-saving), without doing it.
 

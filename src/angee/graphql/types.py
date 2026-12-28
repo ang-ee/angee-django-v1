@@ -12,6 +12,7 @@ from strawberry import UNSET
 from strawberry.annotation import StrawberryAnnotation
 from strawberry.types import get_object_definition
 
+from angee.base.models import VersionedMixin
 from angee.graphql.directives import Badge, Label, Reference, Resource, Widget
 
 
@@ -63,15 +64,34 @@ def type_name(app, cls):
 
 
 def describe(resources):
-    """Add `@resource` to the type of each resource, and `@reference` to the links in its forms."""
+    """Add what the models say to the type and the forms of each resource."""
     types = {resource.options["model"]: get_object_definition(resource.node_type).name for resource in resources}
     for resource in resources:
+        model = resource.options["model"]
         describe_type(resource)
-        for form in filter(None, [resource.insert_input_type, resource.set_input_type]):
-            for field in get_object_definition(form, strict=True).fields:
-                linked = resource.options["model"]._meta.get_field(field.python_name).related_model
-                if linked in types:
-                    field.directives = [*field.directives, Reference(type=types[linked])]
+        describe_form(resource.insert_input_type, model, types)
+        describe_form(resource.set_input_type, model, types)
+        for lines in resource.nested_inserts:
+            describe_form(resource.nested_input_types[lines.relation], lines.model, types)
+        if resource.set_input_type and issubclass(model, VersionedMixin):
+            require_version(resource)
+
+
+def describe_form(form, model, types):
+    """Add `@reference` to the links in a form."""
+    for field in get_object_definition(form, strict=True).fields if form else ():
+        if field.python_name != "id":
+            linked = model._meta.get_field(field.python_name).related_model
+            if linked in types:
+                field.directives = [*field.directives, Reference(type=types[linked])]
+
+
+def require_version(resource):
+    """Make the client send the version it read with every update."""
+    fields = {field.python_name: field for field in get_object_definition(resource.set_input_type).fields}
+    if "version" not in fields:
+        raise ImproperlyConfigured(f"{resource.name} must list 'version' as updatable, because its model is versioned.")
+    fields["version"].type_annotation = StrawberryAnnotation(int)
 
 
 def describe_type(resource):
