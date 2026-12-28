@@ -12,7 +12,7 @@ from strawberry import UNSET
 from strawberry.annotation import StrawberryAnnotation
 from strawberry.types import get_object_definition
 
-from angee.graphql.directives import Badge, Label, Resource, Widget
+from angee.graphql.directives import Badge, Label, Reference, Resource, Widget
 
 
 def model_type(model, **kwargs):
@@ -62,8 +62,19 @@ def type_name(app, cls):
     return "".join(part.capitalize() for part in app.split("_")) + cls.__qualname__.replace(".", "")
 
 
-def describe(resource):
-    """Add `@resource` to the type of a resource, with the options of its model."""
+def describe(resources):
+    """Add `@resource` to the type of each resource, and `@reference` to the links in its forms."""
+    types = {resource.options["model"]: get_object_definition(resource.node_type).name for resource in resources}
+    for resource in resources:
+        describe_type(resource)
+        for form in filter(None, [resource.insert_input_type, resource.set_input_type]):
+            for field in get_object_definition(form, strict=True).fields:
+                linked = resource.options["model"]._meta.get_field(field.python_name).related_model
+                if linked in types:
+                    field.directives = [*field.directives, Reference(type=types[linked])]
+
+
+def describe_type(resource):
     options, listed = resource.options["model"]._meta, resource.options
     title = options.title_field
     search = options.search_fields or [name for name in [title] if name in listed["filterable"]]

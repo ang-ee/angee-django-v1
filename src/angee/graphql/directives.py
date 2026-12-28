@@ -38,6 +38,27 @@ class Widget:
     name: str
 
 
+@strawberry.schema_directive(locations=[Location.ARGUMENT_DEFINITION, Location.INPUT_FIELD_DEFINITION])
+class Reference:
+    """The type or interface an id points to. The first one in a mutation is the record it works on."""
+
+    type: str
+
+
+@strawberry.schema_directive(locations=[Location.FIELD_DEFINITION])
+class Transition:
+    """The statuses a mutation works from, and the one it leads to."""
+
+    field: str
+    from_: list[str] = strawberry.directive_field(name="from")
+    to: str | None = UNSET
+
+
+@strawberry.schema_directive(locations=[Location.FIELD_DEFINITION])
+class Destructive:
+    """Hard to undo, so ask first."""
+
+
 @strawberry.schema_directive(locations=[Location.ENUM_VALUE])
 class Badge:
     """What the state means to the reader."""

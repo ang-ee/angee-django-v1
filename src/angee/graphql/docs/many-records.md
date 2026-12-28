@@ -14,8 +14,8 @@ Give each call its own name:
 
 ```graphql
 mutation {
-  r0: publish_notes_note(id: "notes_note_UkLWZg9D") { id status }
-  r1: publish_notes_note(id: "notes_note_gbHJdmfr") { id status }
+  r0: publish_notes_note(id: "notes_note_UkLWZg9D", version: 3) { id status }
+  r1: publish_notes_note(id: "notes_note_gbHJdmfr", version: 0) { id status }
 }
 ```
 
@@ -29,7 +29,7 @@ Every resource has a `run_for_…` mutation:
 mutation {
   run_for_notes_notes(
     where: {folder__sqid: {_eq: "notes_folder_UkLWZg9D"}}
-    mutation: "mutation($id: ID!) { publish_notes_note(id: $id) { id } }"
+    mutation: "mutation($id: ID!, $version: Int!) { publish_notes_note(id: $id, version: $version) { id } }"
   ) { id total }
 }
 ```

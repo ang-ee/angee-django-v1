@@ -1,9 +1,10 @@
 import strawberry
 import strawberry_django
 from django.db.models import Count
-from strawberry import Info, auto
+from strawberry import auto
 from strawberry_django_hasura import hasura_resource
 
+from angee.graphql.mutations import method_mutation
 from angee.graphql.types import model_type
 from examples.notes import models
 
@@ -62,14 +63,6 @@ class Query(folders.query, notes.query):
 
 @strawberry.type
 class Mutation(folders.mutation, notes.mutation):
-    @strawberry.mutation
-    def publish_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
-        return notes.change(info, id, models.Note.publish)
-
-    @strawberry.mutation
-    def archive_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
-        return notes.change(info, id, models.Note.archive)
-
-    @strawberry.mutation
-    def restore_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
-        return notes.change(info, id, models.Note.restore)
+    publish_notes_note = method_mutation(notes, models.Note.publish)
+    archive_notes_note = method_mutation(notes, models.Note.archive)
+    restore_notes_note = method_mutation(notes, models.Note.restore)
