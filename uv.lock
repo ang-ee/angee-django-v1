@@ -27,7 +27,7 @@ dependencies = [
 requires-dist = [
     { name = "django", specifier = ">=6.1,<6.2" },
     { name = "django-choices-field", specifier = ">=5.0" },
-    { name = "django-compose", git = "https://github.com/ang-ee/django-compose.git?branch=main" },
+    { name = "django-compose", editable = "../django-compose" },
     { name = "django-computedfields", git = "https://github.com/ang-ee/django-computedfields.git?branch=master" },
     { name = "django-fsm-2", specifier = ">=4.3" },
     { name = "django-optimistic-lock", specifier = ">=2.0.1" },
@@ -103,11 +103,33 @@ wheels = [
 [[package]]
 name = "django-compose"
 version = "0.1.0.dev15"
-source = { git = "https://github.com/ang-ee/django-compose.git?branch=main#2203bccdfec5d9a9e2deba7015c7e6b720317f31" }
+source = { editable = "../django-compose" }
 dependencies = [
     { name = "django" },
     { name = "django-yamlconf" },
     { name = "packaging" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-django-stubs", extras = ["compatible-mypy"], marker = "extra == 'typing'", specifier = "==6.1.2.post3" },
+    { name = "angee-django-stubs-ext", marker = "extra == 'typing'", specifier = "==6.1.2" },
+    { name = "angee-mypy", marker = "extra == 'typing'", specifier = "==2.1.0" },
+    { name = "django", specifier = ">=6.1.2,<6.2" },
+    { name = "django-yamlconf", specifier = ">=1.5" },
+    { name = "packaging", specifier = ">=26" },
+]
+provides-extras = ["typing"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "build", specifier = ">=1.2" },
+    { name = "hatchling", specifier = ">=1.27" },
+    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.1.12" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-django", specifier = ">=4.8" },
+    { name = "ruff", specifier = ">=0.15.12" },
+    { name = "twine", specifier = ">=6" },
 ]
 
 [[package]]

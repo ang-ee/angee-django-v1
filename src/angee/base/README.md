@@ -58,10 +58,11 @@ This is the final model, with the fields of every addon. [django-compose](https:
 |---|---|
 | Link to a model | `models.ForeignKey("notes.Folder", ...)` |
 | Use a model in a method | Import it inside the method |
-| Connect a signal | Do it in `ready()`, not here |
+| Connect a signal | `@receiver(post_save, sender="notes.Note")` |
 
 ## Rules
 
+- **Call the parent with `super().save()`,** never `super(Note, self).save()`: `Note` is the final model by then, so it would call itself.
 - **Extend with `BaseModel`,** and list `BaseModel` before plain mixins. Otherwise bulk writes would skip calculated fields; `manage.py check` refuses it.
 - **An addon that extends another requires it** in its `pyproject.toml`.
 - **Run `manage.py compose`** after changing a model, before `makemigrations`.

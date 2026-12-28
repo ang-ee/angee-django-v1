@@ -1,11 +1,10 @@
 import strawberry
 import strawberry_django
-from django.apps import apps
 from django.db.models import Count
 from strawberry import Info, auto
 from strawberry_django_hasura import hasura_resource
 
-models = apps.get_app_config("notes").models_module
+from examples.notes import models
 
 strawberry.enum(models.Note.Status, name="NotesNoteStatus")
 
