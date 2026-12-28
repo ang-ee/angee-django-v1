@@ -1,0 +1,15 @@
+[build-system]
+requires = ["hatch-angee>=1.1,<2"]
+build-backend = "hatch_angee"
+
+[project]
+name = "angee-graphql"
+version = "4.0.0.dev0"
+description = "One GraphQL API from the schema.py of every app"
+requires-python = ">=3.14"
+dependencies = [
+    "angee-base",
+    "strawberry-django-hasura>=0.15",
+    "strawberry-graphql-django>=0.99",
+]
+dynamic = ["entry-points"]
