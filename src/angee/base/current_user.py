@@ -15,8 +15,5 @@ def get_current_user():
 @contextmanager
 def override(user):
     """Run a block of code on behalf of `user`."""
-    token = _current_user.set(user)
-    try:
+    with _current_user.set(user):
         yield
-    finally:
-        _current_user.reset(token)

@@ -22,19 +22,23 @@ class BaseModelMetaclass(ModelBase):
     """
 
     def __new__(cls, name, bases, attrs, **kwargs):
-        meta = attrs.pop("Meta", None)
-        own = {key: getattr(meta, key) for key in dir(meta) if not key.startswith("_")} if meta else {}
-        declared = {option: own.pop(option) for option in OPTIONS if option in own}
-        if not {"abstract", "proxy"} & set(vars(meta) if meta else ()):
-            own["abstract"] = True
+        # As in Django, a model without a `Meta` uses its parent's.
+        inherited_meta = next((base.Meta for base in bases if hasattr(base, "Meta")), object)
+        meta = attrs.setdefault("Meta", type("Meta", (inherited_meta,), {}))
+        declared = {option: vars(meta)[option] for option in OPTIONS if option in vars(meta)}
+        for option in declared:
+            delattr(meta, option)
+        if not {"abstract", "proxy"} & set(vars(meta)):
+            meta.abstract = True
             if not {"concrete", "extends", "inherits"} & set(kwargs):
                 kwargs["concrete"] = True
-        model = super().__new__(cls, name, bases, attrs | {"Meta": type("Meta", (), own)}, **kwargs)
+        model = super().__new__(cls, name, bases, attrs, **kwargs)
 
         for option in OPTIONS:
             inherited = (getattr(base._meta, option, None) for base in model.__mro__[1:] if hasattr(base, "_meta"))
             setattr(model._meta, option, declared.get(option) or next(filter(None, inherited), None))
-        model._meta.title_field = model._meta.title_field or next((n for n in TITLES if hasattr(model, n)), None)
+        if "extends" not in kwargs:  # Another addon's field must not change what names a record.
+            model._meta.title_field = model._meta.title_field or next((n for n in TITLES if hasattr(model, n)), None)
         return model
 
 
@@ -49,7 +53,11 @@ class BaseModel(
 
     class Meta:
         abstract = True
-        base_manager_name = "objects"
+
+    def save(self, *, update_fields=None, **kwargs):
+        # django-computedfields would save the whole row when `update_fields` is empty.
+        if update_fields is None or (update_fields := set(update_fields)):
+            super().save(update_fields=update_fields, **kwargs)
 
     @classmethod
     def check(cls, **kwargs):

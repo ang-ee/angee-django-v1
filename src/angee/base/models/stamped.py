@@ -36,11 +36,18 @@ class StampedModel(models.Model):
         base_manager_name = "objects"  # Related managers, such as `folder.notes`, write through it.
 
     @classmethod
-    def update_stamps(cls):
+    def stamped_fields(cls):
         """Return the fields that are stamped on every save."""
         return [field for field in cls._meta.concrete_fields if getattr(field, "stamped_on_update", False)]
 
-    def save(self, *, update_fields=None, **kwargs):
-        if update_fields:
-            update_fields = {*update_fields, *(field.name for field in self.update_stamps())}
-        super().save(update_fields=update_fields, **kwargs)
+    @classmethod
+    def update_stamps(cls):
+        """Return the values that `update()` stamps on its rows."""
+        row = cls()
+        return {field.name: field.pre_save(row, add=False) for field in cls.stamped_fields()}
+
+    def save_base(self, *, update_fields=None, **kwargs):
+        # Not in `save()`: after `only()` or `defer()`, Django chooses `update_fields` there.
+        if update_fields is not None:
+            update_fields = {*update_fields, *(field.name for field in self.stamped_fields())}
+        super().save_base(update_fields=update_fields, **kwargs)

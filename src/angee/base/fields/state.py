@@ -3,12 +3,13 @@ from django_fsm import FSMFieldDescriptor, FSMFieldMixin
 
 
 class StateDescriptor(FSMFieldDescriptor):
-    """Accept the current state again, so that `full_clean()` works on protected fields."""
+    """Let `full_clean()` set the current state again, and `refresh_from_db()` the stored one."""
 
     def __set__(self, instance, value):
-        state = instance.__dict__
-        if self.field.name not in state or state[self.field.name] != value:
-            super().__set__(instance, value)
+        values = instance.__dict__
+        if "_refreshing" in values or values.get(self.field.name) == value:
+            values.pop(self.field.name, None)  # A protected field accepts a value when it has none.
+        super().__set__(instance, value)
 
 
 class StateField(FSMFieldMixin, TextChoicesField):

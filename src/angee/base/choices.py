@@ -4,11 +4,11 @@ from django.db import models
 class Tone(models.TextChoices):
     """What a state means to the reader. The theme picks the color."""
 
-    NEUTRAL = "neutral", "Neutral"
-    INFO = "info", "Info"
-    SUCCESS = "success", "Success"
-    WARNING = "warning", "Warning"
-    DANGER = "danger", "Danger"
+    NEUTRAL = "neutral"
+    INFO = "info"
+    SUCCESS = "success"
+    WARNING = "warning"
+    DANGER = "danger"
 
 
 class StateChoices(models.TextChoices):

@@ -1,22 +1,15 @@
-from asgiref.sync import iscoroutinefunction
-from django.utils.decorators import sync_and_async_middleware
+from django.utils.decorators import async_only_middleware
 
 from angee.base import current_user
 
 
-@sync_and_async_middleware
+@async_only_middleware
 def current_user_middleware(get_response):
-    """Run each request as `request.user`. It must follow AuthenticationMiddleware."""
-    if iscoroutinefunction(get_response):
+    """Run each request as its user. It must follow AuthenticationMiddleware."""
 
-        async def middleware(request):
-            with current_user.override(request.user):
-                return await get_response(request)
-
-    else:
-
-        def middleware(request):
-            with current_user.override(request.user):
-                return get_response(request)
+    async def middleware(request):
+        # `request.user` would query the database when first used, which async code may not do.
+        with current_user.override(await request.auser()):
+            return await get_response(request)
 
     return middleware
