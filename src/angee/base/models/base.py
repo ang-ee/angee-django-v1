@@ -1,15 +1,17 @@
 from computedfields.models import ComputedFieldsModel
 from django.core import checks
 
-from angee.base.models.public_id import PublicIdMixin
+from angee.base.fields import SqidField
 from angee.base.models.state import StateMixin
 from angee.base.models.time_stamped import TimeStampedMixin
 from angee.base.models.user_stamped import UserStampedMixin
 from angee.base.querysets import BaseQuerySet
 
 
-class BaseModel(PublicIdMixin, TimeStampedMixin, UserStampedMixin, StateMixin, ComputedFieldsModel):
+class BaseModel(TimeStampedMixin, UserStampedMixin, StateMixin, ComputedFieldsModel):
     """The base class of every Angee model."""
+
+    sqid = SqidField()
 
     objects = BaseQuerySet.as_manager()
 

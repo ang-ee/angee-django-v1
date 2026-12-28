@@ -2,7 +2,7 @@ from django_sqids import SqidsField
 
 
 class SqidField(SqidsField):
-    """A public id calculated from the integer primary key, such as `note_UkLWZg9D`."""
+    """The id shown outside the system, calculated from `id`, such as `note_UkLWZg9D`."""
 
     def contribute_to_class(self, cls, name):
         self.prefix = f"{cls._meta.model_name}_"
