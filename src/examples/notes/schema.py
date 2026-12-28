@@ -1,7 +1,8 @@
 import strawberry
 import strawberry_django
 from django.db.models import Count
-from strawberry import auto
+from strawberry import Info, auto
+from strawberry_django.optimizer import optimize
 from strawberry_django_hasura import hasura_resource
 
 from examples.notes import models
@@ -39,7 +40,6 @@ folders = hasura_resource(
     aggregatable=[],
     writable=["name"],
     max_rows=100,
-    get_queryset=lambda info: models.Folder.objects.all(),
 )
 
 notes = hasura_resource(
@@ -54,15 +54,15 @@ notes = hasura_resource(
     insertable=["folder", "title", "body"],
     updatable=["folder", "title", "body", "version"],
     max_rows=100,
-    get_queryset=lambda info: models.Note.objects.all(),
 )
 
 
-def change(sqid, transition):
-    note = models.Note.objects.get(sqid=sqid)
+def change(info, id, transition):
+    rows = notes.row_by_id(info, id)
+    note = rows.get()
     transition(note)
     note.save()
-    return note
+    return optimize(rows.all(), info).first()
 
 
 @strawberry.type
@@ -73,13 +73,13 @@ class Query(folders.query, notes.query):
 @strawberry.type
 class Mutation(folders.mutation, notes.mutation):
     @strawberry.mutation
-    def publish_note(self, id: strawberry.ID) -> Note:
-        return change(id, models.Note.publish)
+    def publish_note(self, info: Info, id: strawberry.ID) -> Note | None:
+        return change(info, id, models.Note.publish)
 
     @strawberry.mutation
-    def archive_note(self, id: strawberry.ID) -> Note:
-        return change(id, models.Note.archive)
+    def archive_note(self, info: Info, id: strawberry.ID) -> Note | None:
+        return change(info, id, models.Note.archive)
 
     @strawberry.mutation
-    def restore_note(self, id: strawberry.ID) -> Note:
-        return change(id, models.Note.restore)
+    def restore_note(self, info: Info, id: strawberry.ID) -> Note | None:
+        return change(info, id, models.Note.restore)
