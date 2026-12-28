@@ -33,3 +33,4 @@ NoteID = Annotated[strawberry.ID, strawberry.argument(directives=[Reference(type
 - **Results may always be `null`,** so one refused mutation doesn't empty the answers of the others.
 - **`version`** is sent with every change to a versioned record. An outdated one is refused.
 - **A refusal** is an [error](errors.md), never a result.
+- **`@preview`** on any mutation shows what it [would do](documents.md#totals-before-saving), without doing it.

@@ -103,6 +103,8 @@ type Mutation {
 | [Models](docs/models.md) | `Meta` options, fields and choices, and how they appear in the schema |
 | [Resources](docs/resources.md) | Lists, filters, totals and forms, and how things are named |
 | [Mutations](docs/mutations.md) | Changes beyond create, update and delete |
+| [Documents with lines](docs/documents.md) | Saving an invoice with its lines, and totals before saving |
+| [Changing many records](docs/many-records.md) | One mutation for one record, a selection, or everything that matches |
 | [Errors](docs/errors.md) | How a refusal reaches the client |
 | [Extending another addon](docs/extensions.md) | Adding fields to a model and API that another addon owns |
 | [Records of any kind](docs/records.md) | Comments, tags and sharing on any model, and ids |
