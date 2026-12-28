@@ -72,7 +72,7 @@ The client reads both from the exported schema:
 
 ```graphql
 """A note, kept in a folder."""
-type NotesNote implements Record @live @resource(name: "notes_notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"]) {
+type NotesNote implements Record @live @resource(name: "notes_notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"], latest_by: "updated_at") {
   id: ID!
   display_name: String!
   """Shown in lists and links."""

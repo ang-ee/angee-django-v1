@@ -39,6 +39,7 @@ class BaseModelMetaclass(ModelBase):
             setattr(model._meta, option, declared.get(option) or next(filter(None, inherited), None))
         if "extends" not in kwargs:  # Another addon's field must not change what names a record.
             model._meta.title_field = model._meta.title_field or next((n for n in TITLES if hasattr(model, n)), None)
+        model._meta.get_latest_by = model._meta.get_latest_by or "updated_at"
         return model
 
 
