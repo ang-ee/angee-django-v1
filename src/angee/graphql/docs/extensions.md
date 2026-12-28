@@ -8,12 +8,20 @@ An addon can add to a model and its API from its own folder. The addon that owns
 
 ```python
 # ratings/models.py
-class NoteRating(Composable, extends="notes.Note"):
+class NoteRating(BaseModel, extends="notes.Note"):
     rating = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         abstract = True
 ```
+
+Every model can be extended. Its class is declared with `concrete=True` and `abstract = True`, and django-compose generates the final model from it and its extensions. So elsewhere, use the final model:
+
+| In | Write |
+|---|---|
+| A link | `models.ForeignKey("notes.Folder", ...)` |
+| Other code | `apps.get_model("notes.Note")` |
+| The addon's own `schema.py` | `models = apps.get_app_config("notes").models_module`, then `models.Note` |
 
 ## The API
 

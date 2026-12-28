@@ -21,7 +21,7 @@ Each fact is written once. A page in React may override what the schema suggests
 The model says what a note is:
 
 ```python
-class Note(VersionedMixin, BaseModel):
+class Note(VersionedMixin, BaseModel, concrete=True):
     """A note, kept in a folder."""
 
     class Status(StateChoices):
@@ -33,11 +33,14 @@ class Note(VersionedMixin, BaseModel):
     status = StateField(choices_enum=Status, default=Status.DRAFT)
 
     class Meta:
+        abstract = True
         ordering = ["-updated_at"]
         icon = "note"
         title_field = "title"
         search_fields = ["title", "body"]
 ```
+
+`concrete=True` and `abstract = True` let [other addons](docs/extensions.md) add to it: django-compose generates the final model.
 
 `schema.py` says what the API offers:
 

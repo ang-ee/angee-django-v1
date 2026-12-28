@@ -27,15 +27,18 @@ The addon that owns the ability has a model that links to any record, a mixin an
 
 ```python
 # comments/models.py
-class Comment(BaseModel):
+class Comment(BaseModel, concrete=True):
     content_type = models.ForeignKey(ContentType, models.CASCADE)
     object_id = models.PositiveBigIntegerField()
     target = GenericForeignKey()
     body = models.TextField()
 
+    class Meta:
+        abstract = True
+
 
 class CommentableMixin(models.Model):
-    comments = GenericRelation(Comment)
+    comments = GenericRelation("comments.Comment")
 
     class Meta:
         abstract = True
@@ -51,7 +54,7 @@ class Commentable(Record):
 A model uses the mixin, and its type the interface:
 
 ```python
-class Note(CommentableMixin, VersionedMixin, BaseModel): ...
+class Note(VersionedMixin, BaseModel, CommentableMixin, concrete=True): ...
 
 @model_type(models.Note)
 class Note(Commentable): ...

@@ -1,5 +1,6 @@
 from computedfields.models import ComputedFieldsModel
 from django.core import checks
+from django_compose.models import Composable
 
 from angee.base.fields import SqidField
 from angee.base.models.state import StateMixin
@@ -8,8 +9,8 @@ from angee.base.models.user_stamped import UserStampedMixin
 from angee.base.querysets import BaseQuerySet
 
 
-class BaseModel(TimeStampedMixin, UserStampedMixin, StateMixin, ComputedFieldsModel):
-    """The base class of every Angee model."""
+class BaseModel(TimeStampedMixin, UserStampedMixin, StateMixin, ComputedFieldsModel, Composable):
+    """The base class of every Angee model. django-compose generates the final model, with what other addons add."""
 
     sqid = SqidField()
 
