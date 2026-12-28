@@ -10,9 +10,6 @@ An addon can add to a model and its API from its own folder. The addon that owns
 # ratings/models.py
 class NoteRating(BaseModel, extends="notes.Note"):
     rating = models.PositiveSmallIntegerField(default=0)
-
-    class Meta:
-        abstract = True
 ```
 
 [One model from several addons](../../base/README.md#one-model-from-several-addons) explains how the parts become one model.

@@ -21,7 +21,7 @@ Each fact is written once. A page in React may override what the schema suggests
 The model says what a note is:
 
 ```python
-class Note(VersionedMixin, BaseModel, concrete=True):
+class Note(VersionedMixin, BaseModel):
     """A note, kept in a folder."""
 
     class Status(StateChoices):
@@ -33,14 +33,13 @@ class Note(VersionedMixin, BaseModel, concrete=True):
     status = StateField(choices_enum=Status, default=Status.DRAFT)
 
     class Meta:
-        abstract = True
         ordering = ["-updated_at"]
         icon = "note"
         title_field = "title"
         search_fields = ["title", "body"]
 ```
 
-`concrete=True` and `abstract = True` let [other addons add to it](../base/README.md).
+[Other addons can add to it](../base/README.md).
 
 `schema.py` says what the API offers:
 

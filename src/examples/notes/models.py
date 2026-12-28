@@ -3,15 +3,18 @@ from django.db import models
 from django_fsm import transition
 
 from angee.base.choices import StateChoices, Tone
-from angee.base.fields import StateField
+from angee.base.fields import MarkdownField, StateField
 from angee.base.models import BaseModel, VersionedMixin
 
 
-class Folder(BaseModel, concrete=True):
+class Folder(BaseModel):
+    """A place to keep notes together."""
+
     name = models.CharField(max_length=200)
 
     class Meta:
-        abstract = True
+        ordering = ["name"]
+        icon = "folder"
 
     # There is no stored `note_count`: it would count notes the reader may not see, and
     # every new note would lock its folder. Queries use `annotate(note_count=Count("notes"))`.
@@ -20,19 +23,23 @@ class Folder(BaseModel, concrete=True):
         return self.name
 
 
-class Note(VersionedMixin, BaseModel, concrete=True):
+class Note(VersionedMixin, BaseModel):
+    """A note, kept in a folder."""
+
     class Status(StateChoices):
         DRAFT = "draft", "Draft"
         PUBLISHED = "published", Tone.SUCCESS, "Published"
         ARCHIVED = "archived", Tone.WARNING, "Archived"
 
     folder = models.ForeignKey("notes.Folder", models.CASCADE, null=True, blank=True, related_name="notes")
-    title = models.CharField(max_length=200)
-    body = models.TextField(blank=True)
+    title = models.CharField(max_length=200, help_text="Shown in lists and links.")
+    body = MarkdownField("text", blank=True)
     status = StateField(choices_enum=Status, default=Status.DRAFT)
 
     class Meta:
-        abstract = True
+        ordering = ["-updated_at"]
+        icon = "note"
+        search_fields = ["title", "body"]
 
     def __str__(self):
         return self.title

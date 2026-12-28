@@ -6,15 +6,17 @@ The models, fields and querysets that every Angee addon builds on.
 
 ```python
 # notes/models.py
-class Note(VersionedMixin, BaseModel, concrete=True):
+class Note(VersionedMixin, BaseModel):
     folder = models.ForeignKey("notes.Folder", models.CASCADE, related_name="notes")
     title = models.CharField(max_length=200)
 
     class Meta:
-        abstract = True
+        ordering = ["-updated_at"]
 ```
 
-This is an ordinary Django model with two additions, `concrete=True` and `abstract = True`. Together they let other addons add to it.
+This is an ordinary Django model, and any other addon can add to it. As in Django, `abstract = True` makes a mixin instead, without a table.
+
+`class Meta` has three more options, `title_field`, `search_fields` and `icon`, explained in [Models](../graphql/docs/models.md#class-meta-the-whole-model).
 
 ## One model from several addons
 
@@ -24,9 +26,6 @@ Another addon adds a field from its own folder, and `notes` doesn't know about i
 # ratings/models.py
 class NoteRating(BaseModel, extends="notes.Note"):
     rating = models.PositiveSmallIntegerField(default=0)
-
-    class Meta:
-        abstract = True
 ```
 
 `manage.py compose` puts the parts together and writes the final model to the project's `runtime` folder:

@@ -7,15 +7,20 @@ from django.utils.module_loading import module_has_submodule
 from strawberry.extensions import QueryDepthLimiter
 from strawberry.tools import merge_types
 from strawberry_django.optimizer import DjangoOptimizerExtension
-from strawberry_django_hasura import hasura_config
+from strawberry_django_hasura import HasuraResource, hasura_config
 
 from angee.graphql.errors import Schema
+from angee.graphql.types import describe
 
 modules = [
     import_module(f"{app.name}.schema")
     for app in apps.get_app_configs()
     if app.name != __package__ and module_has_submodule(app.module, "schema")
 ]
+
+for resource in {id(value): value for module in modules for value in vars(module).values()}.values():
+    if isinstance(resource, HasuraResource):
+        describe(resource)
 
 schema = Schema(
     query=merge_types("Query", tuple(module.Query for module in modules if hasattr(module, "Query"))),

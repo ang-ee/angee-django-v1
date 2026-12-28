@@ -4,21 +4,20 @@ from django.db.models import Count
 from strawberry import Info, auto
 from strawberry_django_hasura import hasura_resource
 
+from angee.graphql.types import model_type
 from examples.notes import models
 
-strawberry.enum(models.Note.Status, name="NotesNoteStatus")
 
-
-@strawberry_django.type(models.Folder, name="NotesFolder")
+@model_type(models.Folder)
 class Folder:
-    id: strawberry.ID = strawberry_django.field(field_name="sqid")
+    id: auto
     name: auto
     note_count: int = strawberry_django.field(annotate=Count("notes"))
 
 
-@strawberry_django.type(models.Note, name="NotesNote")
+@model_type(models.Note)
 class Note:
-    id: strawberry.ID = strawberry_django.field(field_name="sqid")
+    id: auto
     folder: Folder | None
     title: auto
     body: auto
@@ -46,7 +45,7 @@ notes = hasura_resource(
     model=models.Note,
     name="notes_notes",
     id_column="sqid",
-    filterable=["id", "folder__sqid", "title", "status", "updated_at"],
+    filterable=["id", "folder__sqid", "title", "body", "status", "updated_at"],
     sortable=["title", "word_count", "updated_at"],
     aggregatable=["word_count"],
     groupable=["folder__sqid", "status"],
