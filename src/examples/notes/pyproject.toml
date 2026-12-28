@@ -1,0 +1,11 @@
+[build-system]
+requires = ["hatch-angee>=1.1,<2"]
+build-backend = "hatch_angee"
+
+[project]
+name = "examples-notes"
+version = "4.0.0.dev0"
+description = "Shared notes in folders, the example addon"
+requires-python = ">=3.14"
+dependencies = ["angee-base"]
+dynamic = ["entry-points"]

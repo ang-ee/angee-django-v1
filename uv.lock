@@ -5,6 +5,7 @@ requires-python = ">=3.14"
 [manifest]
 members = [
     "angee-base",
+    "examples-notes",
 ]
 
 [[package]]
@@ -159,6 +160,17 @@ dependencies = [
 wheels = [
     { url = "https://files.pythonhosted.org/packages/44/c7/086749bc062650c7513b6e97585c9f4d92204791ac0e68984c916901c40e/django_yamlconf-1.5.0-py3-none-any.whl", hash = "sha256:bb5f66df411391241e22424675ccf9b928dd3a3a1e59274312fea16a6a06f443", size = 27570, upload-time = "2025-11-13T03:53:39.011Z" },
 ]
+
+[[package]]
+name = "examples-notes"
+version = "4.0.0.dev0"
+source = { editable = "src/examples/notes" }
+dependencies = [
+    { name = "angee-base" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "angee-base", editable = "src/angee/base" }]
 
 [[package]]
 name = "packaging"

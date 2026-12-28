@@ -1,0 +1,22 @@
+// A relation named after a model field reads that field. Other relations are granted.
+
+definition notes/folder {
+    relation created_by: auth/user
+    relation editor: auth/user | auth/group#member
+    relation viewer: auth/user | auth/group#member
+
+    permission delete = created_by
+    permission change = created_by + editor
+    permission view = change + viewer
+}
+
+definition notes/note {
+    relation created_by: auth/user
+    relation folder: notes/folder
+    relation editor: auth/user | auth/group#member
+    relation viewer: auth/user | auth/group#member
+
+    permission delete = created_by + folder->delete
+    permission change = created_by + editor + folder->change
+    permission view = change + viewer + folder->view
+}

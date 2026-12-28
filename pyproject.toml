@@ -1,6 +1,7 @@
 [tool.uv.workspace]
-members = ["src/angee/*"]
+members = ["src/angee/*", "src/examples/*"]
 
 [tool.uv.sources]
+angee-base = { workspace = true }
 django-compose = { git = "https://github.com/ang-ee/django-compose.git", branch = "main" }
 django-computedfields = { git = "https://github.com/ang-ee/django-computedfields.git", branch = "master" }
