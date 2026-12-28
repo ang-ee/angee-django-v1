@@ -14,7 +14,9 @@ The project says which schemas it has. Each gets its own address, for HTTP and W
 GRAPHQL_SCHEMAS = ["console", "public", "partner"]
 ```
 
-The names are yours. Without the setting they are `console` and `public`.
+The names are yours. Without the setting they are `console` and `public`. A name that `angee.graphql.schemas` already uses, such as `settings`, can't be [exported](clients.md).
+
+`manage.py check` refuses a plain `schema.py`, and warns about a file with a `Query` whose name isn't in the setting.
 
 Each file has its own `Query`, `Mutation`, `Subscription` and `types`, and needs only those it uses. An app takes part in the schemas it has a file for.
 
