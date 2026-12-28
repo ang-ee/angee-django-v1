@@ -4,7 +4,6 @@ from django.db.models import Count
 from strawberry import auto
 from strawberry_django_hasura import hasura_resource
 
-from angee.graphql.write_backend import ModelWriteBackend
 from examples.notes import models
 
 strawberry.enum(models.Note.Status, name="NoteStatus")
@@ -41,7 +40,6 @@ folders = hasura_resource(
     writable=["name"],
     max_rows=100,
     get_queryset=lambda info: models.Folder.objects.all(),
-    write_backend=ModelWriteBackend(models.Folder),
 )
 
 notes = hasura_resource(
@@ -57,7 +55,6 @@ notes = hasura_resource(
     updatable=["folder", "title", "body", "version"],
     max_rows=100,
     get_queryset=lambda info: models.Note.objects.all(),
-    write_backend=ModelWriteBackend(models.Note),
 )
 
 
