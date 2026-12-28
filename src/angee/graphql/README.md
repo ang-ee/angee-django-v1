@@ -40,7 +40,7 @@ class Note(VersionedMixin, BaseModel, concrete=True):
         search_fields = ["title", "body"]
 ```
 
-`concrete=True` and `abstract = True` let [other addons](docs/extensions.md) add to it: django-compose generates the final model.
+`concrete=True` and `abstract = True` let [other addons add to it](../base/README.md).
 
 `schema.py` says what the API offers:
 

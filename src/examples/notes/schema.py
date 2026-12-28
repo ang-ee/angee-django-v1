@@ -3,7 +3,6 @@ import strawberry_django
 from django.apps import apps
 from django.db.models import Count
 from strawberry import Info, auto
-from strawberry_django.optimizer import optimize
 from strawberry_django_hasura import hasura_resource
 
 models = apps.get_app_config("notes").models_module
@@ -58,14 +57,6 @@ notes = hasura_resource(
 )
 
 
-def change(info, id, transition):
-    rows = notes.row_by_id(info, id)
-    note = rows.get()
-    transition(note)
-    note.save()
-    return optimize(rows.all(), info).first()
-
-
 @strawberry.type
 class Query(folders.query, notes.query):
     pass
@@ -75,12 +66,12 @@ class Query(folders.query, notes.query):
 class Mutation(folders.mutation, notes.mutation):
     @strawberry.mutation
     def publish_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
-        return change(info, id, models.Note.publish)
+        return notes.change(info, id, models.Note.publish)
 
     @strawberry.mutation
     def archive_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
-        return change(info, id, models.Note.archive)
+        return notes.change(info, id, models.Note.archive)
 
     @strawberry.mutation
     def restore_notes_note(self, info: Info, id: strawberry.ID) -> Note | None:
-        return change(info, id, models.Note.restore)
+        return notes.change(info, id, models.Note.restore)

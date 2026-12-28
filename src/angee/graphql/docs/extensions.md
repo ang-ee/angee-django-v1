@@ -15,22 +15,17 @@ class NoteRating(BaseModel, extends="notes.Note"):
         abstract = True
 ```
 
-Every model can be extended. Its class is declared with `concrete=True` and `abstract = True`, and django-compose generates the final model from it and its extensions. So elsewhere, use the final model:
-
-| In | Write |
-|---|---|
-| A link | `models.ForeignKey("notes.Folder", ...)` |
-| Other code | `apps.get_model("notes.Note")` |
-| The addon's own `schema.py` | `models = apps.get_app_config("notes").models_module`, then `models.Note` |
+[One model from several addons](../../base/README.md#one-model-from-several-addons) explains how the parts become one model.
 
 ## The API
 
 ```python
 # ratings/schema.py
+from notes.models import Note
 from notes.schema import notes
 
 
-@strawberry_django.type(apps.get_model("notes.Note"), name="NotesNote", extend=True)
+@strawberry_django.type(Note, name="NotesNote", extend=True)
 class NoteRating(Rateable):
     rating: auto
 

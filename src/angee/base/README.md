@@ -1,0 +1,69 @@
+# angee.base
+
+The models, fields and querysets that every Angee addon builds on.
+
+## Declaring a model
+
+```python
+# notes/models.py
+class Note(VersionedMixin, BaseModel, concrete=True):
+    folder = models.ForeignKey("notes.Folder", models.CASCADE, related_name="notes")
+    title = models.CharField(max_length=200)
+
+    class Meta:
+        abstract = True
+```
+
+This is an ordinary Django model with two additions, `concrete=True` and `abstract = True`. Together they let other addons add to it.
+
+## One model from several addons
+
+Another addon adds a field from its own folder, and `notes` doesn't know about it:
+
+```python
+# ratings/models.py
+class NoteRating(BaseModel, extends="notes.Note"):
+    rating = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        abstract = True
+```
+
+`manage.py compose` puts the parts together and writes the final model to the project's `runtime` folder:
+
+```
+notes/models.py      Note          what the owner wrote
+ratings/models.py    NoteRating    what another addon adds
+        ↓  manage.py compose
+runtime/notes/models.py            the final model, with one table
+```
+
+`runtime` is generated. Never edit it or import from it.
+
+## Using a model
+
+Import it from the addon that owns it, as in any Django project:
+
+```python
+from notes.models import Note
+
+Note.objects.filter(rating=5)
+```
+
+This is the final model, with the fields of every addon. [django-compose](https://github.com/ang-ee/django-compose) puts it in place of the declaration once all models are loaded, before any app's `ready()`.
+
+**The exception is `models.py`.** It is loaded before the final models exist, so there:
+
+| To | Write |
+|---|---|
+| Link to a model | `models.ForeignKey("notes.Folder", ...)` |
+| Use a model in a method | Import it inside the method |
+| Connect a signal | Do it in `ready()`, not here |
+
+## Rules
+
+- **Extend with `BaseModel`,** and list `BaseModel` before plain mixins. Otherwise bulk writes would skip calculated fields; `manage.py check` refuses it.
+- **An addon that extends another requires it** in its `pyproject.toml`.
+- **Run `manage.py compose`** after changing a model, before `makemigrations`.
+
+[Extending another addon](../graphql/docs/extensions.md) shows how the added fields reach the API.

@@ -3,21 +3,14 @@
 Create, update and delete are generated. Anything else is a method on the model and a short mutation that calls it:
 
 ```python
-def change(info, id, version, transition):
-    rows = notes.row_by_id(info, id)
-    note = rows.get()
-    note.version = version
-    transition(note)
-    note.save()
-    return optimize(rows.all(), info).first()
-
-
 @strawberry.type
 class Mutation(notes.mutation):
     @strawberry.mutation(description=getdoc(models.Note.publish), directives=[transition(models.Note.publish)])
     def publish_notes_note(self, info: Info, id: NoteID, version: int) -> Note | None:
-        return change(info, id, version, models.Note.publish)
+        return notes.change(info, id, models.Note.publish, version=version)
 ```
+
+`notes.change` loads the note, sets the `version`, calls the method, saves, and reads the note again for the client. If anything fails, nothing is saved.
 
 The method holds the rules and knows nothing about GraphQL. When it changes the status, it is a `django-fsm` transition, and `transition()` copies its statuses into the schema. The client can then show the button only where the status allows it.
 
