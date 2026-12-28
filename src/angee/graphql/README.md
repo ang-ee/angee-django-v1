@@ -10,7 +10,8 @@ The exported schema is the only thing a client needs. It says what can be read, 
 |---|---|
 | True wherever the record appears | The Django model |
 | About what the API offers | `schema.py` |
-| Different for each row or person | A field on the row |
+| Different for each row | A field on the row |
+| About what this person may do in general | `iam` |
 | About one page's layout | React |
 
 Each fact is written once. A page in React may override what the schema suggests.
@@ -59,6 +60,7 @@ notes = hasura_resource(
     groupable=["status"],
     insertable=["title", "body"],
     updatable=["title", "body", "version"],
+    live=True,
 )
 ```
 
@@ -80,22 +82,50 @@ def change(info, id, version, transition):
 
 @strawberry.type
 class Mutation(notes.mutation):
-    @strawberry.mutation(description=getdoc(models.Note.publish))
+    @strawberry.mutation(description=getdoc(models.Note.publish), directives=[transition(models.Note.publish)])
     def publish_note(self, info: Info, id: NoteID, version: int) -> Note | None:
         return change(info, id, version, models.Note.publish)
 ```
 
-`NoteID` is `Annotated[strawberry.ID, strawberry.argument(directives=[Reference(type="Note")])]`. The method holds the rules and knows nothing about GraphQL. When it changes the status, it is a `django-fsm` transition.
+`NoteID` is `Annotated[strawberry.ID, strawberry.argument(directives=[Reference(type="Note")])]`. The method holds the rules and knows nothing about GraphQL. When it changes the status, it is a `django-fsm` transition, and `transition()` copies its statuses into the schema. The client can then show the button only where the status allows it.
 
-### Who sees what
+### Permissions
 
-A type's `get_queryset` decides which records exist for this person. It covers lists, single records, links from other types, the records a form may link to, and the rows a mutation may change. A calculated total, such as `Count("notes")`, needs the same rule in its own `filter`.
+This addon knows nothing about permissions. Django's ORM applies them, so every queryset already holds only what this person may see, and a refused change raises `PermissionDenied`.
+
+Besides the record's status, the client needs two things to show the right controls:
+
+- **This person's general rights,** such as creating notes, come from `iam` in one query, with a subscription for changes.
+- **Whether a record is read-only** for them is `read_only` on the record, an ordinary field that the queryset annotates.
+
+Both only decide what is displayed. The ORM checks every change again.
+
+### Live updates
+
+`live=True` adds a subscription that tells open pages which records changed:
+
+```graphql
+subscription {
+  notes_changed {
+    changes { id change note { title status } }
+  }
+}
+```
+
+- **`change`** is `CREATED`, `UPDATED` or `DELETED`, and is sent once the save is final.
+- **`note`** is optional. It is read for each person, so the ORM applies their permissions, with only the fields the page asks for. It is `null` when the note is deleted or this person may no longer see it, so the page removes the row.
+- **Only ids travel between servers,** never the contents.
+- **A bulk change is one message** with all its ids. `update()`, `bulk_update()` and `bulk_create()` announce their changes too.
+- **A page updates an edited row in place.** It loads its list again, at most once a second, when rows may have been added or moved, or totals may have changed.
+- **Nobody receives the id** of a record they could never see.
+
+Messages travel through Django Channels.
 
 ## The result
 
 ```graphql
 """A note, kept in a folder."""
-type Note @resource(name: "notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"]) {
+type Note @live @resource(name: "notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"]) {
   id: ID!
   """Shown in lists and links."""
   title: String!
@@ -113,7 +143,7 @@ enum NoteStatus {
 
 type Mutation {
   """Show the note as finished."""
-  publish_note(id: ID! @reference(type: "Note"), version: Int!): Note
+  publish_note(id: ID! @reference(type: "Note"), version: Int!): Note @transition(field: "status", from: ["DRAFT"], to: "PUBLISHED")
 }
 ```
 
@@ -175,14 +205,15 @@ They reach the client in `@resource` on the type, with the name of the resource.
 | `aggregatable`, `groupable` | `notes_aggregate`, `notes_groups` |
 | `insertable`, `updatable`, or `writable` for both | `notes_insert_input`, `notes_set_input`; required fields end in `!` |
 | `filterable_aliases`, `sortable_aliases` | The same, for calculated values such as "overdue" |
-| `live=True` | A `notes_changed` subscription, and `@live` on the type |
+| `live=True` | The `notes_changed` subscription, and `@live` on the type |
 | A list inside a record | `limit`, `where` and `order_by`, as on the main list |
 | An id argument | `@reference`: the type it points to. The first one is the record the mutation works on |
+| `transition(Note.publish)` on a mutation | `@transition`: the statuses it works from, and the one it leads to |
 | `Destructive()` on a mutation | `@destructive`: hard to undo, so the client asks first |
 
-### The row: what differs per record or person
+### The row: what differs per record
 
-What this person may do with the record, which fields are hidden from them, and anything people choose themselves, such as a tag's color.
+Whether it is read-only for this person, and anything people choose themselves, such as a tag's color.
 
 ### React: how a page looks
 
@@ -198,7 +229,6 @@ Columns, layout, menus, and which field a board, calendar or status bar uses.
 - **Results** may always be `null`, so one refused mutation doesn't empty the answers of the others.
 - **`version`** is sent with every change to a versioned record. An outdated one is refused.
 - **Links** to a record's page come from Django's `get_absolute_url`.
-- **Permissions** come from `rebac`, through `get_queryset`. This addon has none.
 
 ## Errors
 
