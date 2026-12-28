@@ -15,7 +15,7 @@ Declare a fact on the model when it is true wherever the record appears. `model_
 
 The first three are ours, added by `BaseModel`; the others are Django's. Ours never appear in migrations, and `manage.py check` refuses a field or property that doesn't exist. A child model inherits its parent's options and `ordering`, and may set its own.
 
-They reach the client in `@resource` on the type, with the name of the resource. It names only what a client can use: `ordering` has the fields that `schema.py` lists as sortable, `title_field` and `latest_by` are there when the type shows them, and `search_fields` must be filterable.
+They reach the client in `@resource` on the type, with the name of the resource. It names only what a client can use: `ordering` has the fields that the resource lists as sortable, `search_fields` those it lists as filterable, and `title_field` and `latest_by` are there when the type shows them.
 
 **A fact belongs in `Meta` only if** it is about the whole model, true wherever the record appears, read by something that works for every model, and not already said by a field, a mixin or Django. So these are not `Meta` options: a status field, start and end dates, columns, an image, an owner, permissions.
 

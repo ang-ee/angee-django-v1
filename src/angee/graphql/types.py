@@ -69,24 +69,25 @@ def type_name(app, cls):
 
 
 def describe(resources):
-    """Add what the models say to the type and the forms of each resource."""
+    """Add what the models say to the forms of each resource, and return it for their types."""
     types = {resource.options["model"]: get_object_definition(resource.node_type).name for resource in resources}
     for resource in resources:
         model = resource.options["model"]
-        describe_type(resource)
         describe_form(resource.insert_input_type, model, types)
         describe_form(resource.set_input_type, model, types)
         for lines in resource.nested_inserts:
             describe_form(resource.nested_input_types[lines.relation], lines.model, types)
         if resource.set_input_type and issubclass(model, VersionedMixin):
             require_version(resource)
+    return [describe_type(resource) for resource in resources]
 
 
 def describe_form(form, model, types):
     """Add `@reference` to the links in a form."""
     links = {field.name: field.related_model for field in (*model._meta.fields, *model._meta.many_to_many)}
     for field in get_object_definition(form, strict=True).fields if form else ():
-        if (linked := links.get(field.python_name)) in types:
+        described = any(isinstance(directive, Reference) for directive in field.directives)
+        if not described and (linked := links.get(field.python_name)) in types:
             field.directives = [*field.directives, Reference(type=types[linked])]
 
 
@@ -99,32 +100,27 @@ def require_version(resource):
 
 
 def describe_type(resource):
-    """Add `@resource` to the type, with the names a client can use."""
+    """Return an extension that adds `@resource` in one schema only, because others may share the type."""
     options, listed = resource.options["model"]._meta, resource.options
     definition = get_object_definition(resource.node_type, strict=True)
     shown = [field.python_name for field in definition.fields]
     title = options.title_field if options.title_field in shown else None
-    search = options.search_fields or [name for name in [title] if name in listed["filterable"]]
-    if missing := set(search) - set(listed["filterable"]):
-        raise ImproperlyConfigured(f"{resource.name} must list its search fields as filterable: {sorted(missing)}")
-
+    search = [name for name in options.search_fields or [title] if name in listed["filterable"]]
     label, plural = str(options.verbose_name), str(options.verbose_name_plural)
     default = camel_case_to_spaces(options.object_name)
     ordering = [name for name in map(order_name, options.ordering) if name.lstrip("-") in listed["sortable"]]
-    definition.directives = [
-        *definition.directives,
-        Resource(
-            name=resource.name,
-            model=options.label,
-            label=label if label != default else UNSET,
-            label_plural=plural if plural != f"{label}s" else UNSET,
-            icon=options.icon or UNSET,
-            title_field=title or UNSET,
-            search_fields=[name.replace("__", ".") for name in search] or UNSET,
-            ordering=ordering or UNSET,
-            latest_by=options.get_latest_by if options.get_latest_by in shown else UNSET,
-        ),
-    ]
+    facts = Resource(
+        name=resource.name,
+        model=options.label,
+        label=label if label != default else UNSET,
+        label_plural=plural if plural != f"{label}s" else UNSET,
+        icon=options.icon or UNSET,
+        title_field=title or UNSET,
+        search_fields=[name.replace("__", ".") for name in search] or UNSET,
+        ordering=ordering or UNSET,
+        latest_by=options.get_latest_by if options.get_latest_by in shown else UNSET,
+    )
+    return strawberry.type(type(definition.name, (), {}), name=definition.name, extend=True, directives=[facts])
 
 
 def order_name(order):

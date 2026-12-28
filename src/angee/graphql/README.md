@@ -1,6 +1,6 @@
 # angee.graphql
 
-One GraphQL API from the `schema.py` of every app, built with [Strawberry Django](https://strawberry.rocks/docs/django) in the style of [Hasura](https://hasura.io/docs/2.0/queries/postgres/index/).
+The GraphQL API of every app, built with [Strawberry Django](https://strawberry.rocks/docs/django) in the style of [Hasura](https://hasura.io/docs/2.0/queries/postgres/index/).
 
 The exported schema is the only thing a client needs. It says what can be read, changed, filtered and grouped, and how each thing is meant to be shown.
 
@@ -9,7 +9,7 @@ The exported schema is the only thing a client needs. It says what can be read, 
 | The fact is | It lives in |
 |---|---|
 | True wherever the record appears | The Django model |
-| About what the API offers | `schema.py` |
+| About what the API offers | A file in the app's [`schema`](docs/schemas.md) folder |
 | Different for each row | A field on the row |
 | About what this person may do in general | `iam` |
 | About one page's layout | React |
@@ -41,7 +41,7 @@ class Note(VersionedMixin, BaseModel):
 
 [Other addons can add to it](../base/README.md).
 
-`schema.py` says what the API offers:
+`schema/console.py` says what the API offers in the schema `console`:
 
 ```python
 @model_type(models.Note)
@@ -109,6 +109,7 @@ type Mutation {
 | | |
 |---|---|
 | [Models](docs/models.md) | `Meta` options, fields and choices, and how they appear in the schema |
+| [Schemas](docs/schemas.md) | Several schemas, such as one for visitors |
 | [Resources](docs/resources.md) | Lists, filters, totals and forms, and how things are named |
 | [Mutations](docs/mutations.md) | Changes beyond create, update and delete |
 | [Documents with lines](docs/documents.md) | Saving an invoice with its lines, and totals before saving |

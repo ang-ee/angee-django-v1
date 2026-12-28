@@ -42,7 +42,7 @@ class CommentableMixin(models.Model):
 ```
 
 ```python
-# comments/schema.py
+# comments/schema/console.py
 @strawberry.interface
 class Commentable(Record):
     comments: list[Comment]

@@ -17,10 +17,10 @@ class NoteRating(BaseModel, extends="notes.Note"):
 ## The API
 
 ```python
-# ratings/schema.py
+# ratings/schema/console.py
 from angee.graphql.types import model_type
 from notes.models import Note
-from notes.schema import notes
+from notes.schema.console import notes
 
 
 @model_type(Note, extend=True)
@@ -49,5 +49,5 @@ type NotesNote implements Rateable { id: ID!  title: String!  rating: Int! … }
 ## Rules
 
 - **An addon only adds.** A field the type already has is refused when the schema is built.
-- **Extend in `schema.py`,** which is loaded before the schema is built. Later is too late.
+- **Extend in the file of the same schema,** which is loaded before the schema is built. Later is too late.
 - **Dependencies go one way:** the addon that extends requires the owner, never the reverse.

@@ -1,6 +1,6 @@
 # Mutations
 
-Create, update and delete are generated. Anything else is a method on the model, and one line in `schema.py`:
+Create, update and delete are generated. Anything else is a method on the model, and one line in the schema file:
 
 ```python
 @strawberry.type

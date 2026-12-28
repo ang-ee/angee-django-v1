@@ -1,6 +1,6 @@
 # Live updates
 
-Any query of a resource can be live, as in [Hasura](https://hasura.io/docs/2.0/subscriptions/postgres/livequery/index/). Offer it in `schema.py`:
+Any query of a resource can be live, as in [Hasura](https://hasura.io/docs/2.0/subscriptions/postgres/livequery/index/). Offer it next to `Query`:
 
 ```python
 @strawberry.type
@@ -28,7 +28,7 @@ For events rather than a result, such as the words of a chat answer, write an or
 
 ## Running it
 
-`uvicorn angee.server.asgi:application` answers HTTP and WebSockets, both at `/graphql/`.
+`uvicorn angee.server.asgi:application` answers HTTP and WebSockets, both at the address of each [schema](schemas.md).
 
 With more than one process, or a background worker, tell them about each other's writes through Redis, and share database connections in a [pool](https://docs.djangoproject.com/en/stable/ref/databases/#connection-pool):
 
