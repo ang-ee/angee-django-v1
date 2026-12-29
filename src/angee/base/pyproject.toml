@@ -14,6 +14,6 @@ dependencies = [
     "django-computedfields>=0.3.6",
     "django-fsm-2>=4.3",
     "django-optimistic-lock>=2.0.1",
-    "django-sqids>=0.2.2",
+    "django-sqids>=0.2.3",
 ]
 dynamic = ["entry-points"]

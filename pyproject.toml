@@ -7,8 +7,6 @@ angee-graphql = { workspace = true }
 angee-server = { workspace = true }
 django-compose = { path = "../django-compose", editable = true }
 django-computedfields = { git = "https://github.com/ang-ee/django-computedfields.git", branch = "master" }
-# The fixes from https://github.com/julianwachholz/django-sqids/pull/13 and /14, until a release has them.
-django-sqids = { git = "https://github.com/ayushin/django-sqids.git", rev = "14782e9d836f9a8c432f35f8716a838b2e4306bf" }
 strawberry-django-hasura = { path = "../strawberry-django-hasura", editable = true }
 strawberry-graphql = { path = "../strawberry", editable = true }
 strawberry-graphql-django = { path = "../strawberry-django", editable = true }

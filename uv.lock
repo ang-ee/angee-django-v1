@@ -34,7 +34,7 @@ requires-dist = [
     { name = "django-computedfields", git = "https://github.com/ang-ee/django-computedfields.git?branch=master" },
     { name = "django-fsm-2", specifier = ">=4.3" },
     { name = "django-optimistic-lock", specifier = ">=2.0.1" },
-    { name = "django-sqids", git = "https://github.com/ayushin/django-sqids.git?rev=14782e9d836f9a8c432f35f8716a838b2e4306bf" },
+    { name = "django-sqids", specifier = ">=0.2.3" },
 ]
 
 [[package]]
@@ -284,10 +284,14 @@ wheels = [
 
 [[package]]
 name = "django-sqids"
-version = "0.2.2"
-source = { git = "https://github.com/ayushin/django-sqids.git?rev=14782e9d836f9a8c432f35f8716a838b2e4306bf#14782e9d836f9a8c432f35f8716a838b2e4306bf" }
+version = "0.2.3"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sqids" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5e/d1/9a11a628cf5364ece7b307d0882ae3f7e9970aec00324073ed738a5ac9ba/django_sqids-0.2.3.tar.gz", hash = "sha256:adcd2ba806b1bfb311594e29c75f9f5ec01121b919c5d7a145d686c2008bbf3a", size = 5691, upload-time = "2026-12-29T21:34:18.387Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/00/8f25cfdf5ed55ba7554d9f352bc667bfcc8cde35f0f7c546d4b51c0e6871/django_sqids-0.2.3-py3-none-any.whl", hash = "sha256:c9551fce3eff7d11ce54768b192d850599ad355ab0da84549a1cc196b56d5a03", size = 6930, upload-time = "2026-12-29T21:34:19.305Z" },
 ]
 
 [[package]]
