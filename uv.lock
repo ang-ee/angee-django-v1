@@ -6,6 +6,7 @@ requires-python = ">=3.14"
 members = [
     "angee-base",
     "angee-graphql",
+    "angee-iam",
     "angee-provenance",
     "angee-server",
     "examples-notes",
@@ -63,6 +64,21 @@ requires-dist = [
     { name = "strawberry-django-hasura", editable = "../strawberry-django-hasura" },
     { name = "strawberry-graphql", editable = "../strawberry" },
     { name = "strawberry-graphql-django", editable = "../strawberry-django" },
+]
+
+[[package]]
+name = "angee-iam"
+version = "4.0.0.dev0"
+source = { editable = "src/angee/iam" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "django" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "django", specifier = ">=6.1,<6.2" },
 ]
 
 [[package]]

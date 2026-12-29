@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.db import models
 
-from angee.base.current_user import get_current_user
+from angee.base.current_user import get_signed_in_user
 
 
 class CurrentUserField(models.ForeignKey):
@@ -19,5 +19,5 @@ class CurrentUserField(models.ForeignKey):
 
     def pre_save(self, model_instance, add):
         if self.auto_now or (add and getattr(model_instance, self.attname) is None):
-            setattr(model_instance, self.name, get_current_user())
+            setattr(model_instance, self.name, get_signed_in_user())
         return super().pre_save(model_instance, add)

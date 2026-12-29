@@ -17,7 +17,7 @@ from strawberry_django.optimizer import optimize
 from strawberry_django.queryset import run_type_get_queryset
 from strawberry_django.utils.typing import get_django_definition
 
-from angee.base.current_user import get_current_user
+from angee.base.current_user import get_signed_in_user
 from angee.graphql.changes import mutation_tables, written_tables
 from angee.provenance.models import IdempotencyKey
 
@@ -44,7 +44,7 @@ class IdempotentExtension(SchemaExtension):
 
 
 def once(key, node, info, values, mutate):
-    if not get_current_user():
+    if not get_signed_in_user():
         raise PermissionDenied("Sign in to use @idempotent.")
     IdempotencyKey.objects.filter(created_at__lt=timezone.now() - KEEP).delete()
     said = json.dumps([info.field_name, values], sort_keys=True, default=str)
@@ -52,7 +52,7 @@ def once(key, node, info, values, mutate):
     with transaction.atomic():
         # When two arrive at once, the second waits here until the first is saved or has failed.
         sent, is_new = IdempotencyKey.objects.get_or_create(
-            created_by=get_current_user(), key=key, defaults={"request": request}
+            created_by=get_signed_in_user(), key=key, defaults={"request": request}
         )
         if is_new:
             record = mutate()

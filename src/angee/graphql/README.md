@@ -11,7 +11,7 @@ The exported schema is the only thing a client needs. It says what can be read, 
 | True wherever the record appears | The Django model |
 | About what the API offers | A file in the app's [`schema`](docs/schemas.md) folder |
 | Different for each row | A field on the row |
-| About what this person may do in general | `iam` |
+| About what this person may do in general | [`iam`](../iam/README.md) |
 | About one page's layout | React |
 
 Each fact is written once. A page in React may override what the schema suggests.

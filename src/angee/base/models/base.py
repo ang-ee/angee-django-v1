@@ -2,13 +2,14 @@ from computedfields.models import ComputedFieldsModel
 from django.core import checks
 from django.core.exceptions import FieldError
 from django.db.models.base import ModelBase
+from django.db.models.sql import Query
 from django_compose.models import Composable
 
 from angee.base.fields import SqidField
 from angee.base.models.state import StateMixin
 from angee.base.models.time_stamped import TimeStampedMixin
 from angee.base.models.user_stamped import UserStampedMixin
-from angee.base.querysets import BaseQuerySet
+from angee.base.querysets import BaseQuerySet, UnfilteredManager
 
 OPTIONS = ("title_field", "search_fields", "icon")
 TITLES = ("title", "name", "label", "display_name")
@@ -40,6 +41,7 @@ class BaseModelMetaclass(ModelBase):
         if "extends" not in kwargs:  # Another addon's field must not change what names a record.
             model._meta.title_field = model._meta.title_field or next((n for n in TITLES if hasattr(model, n)), None)
         model._meta.get_latest_by = model._meta.get_latest_by or "updated_at"
+        model._meta.base_manager_name = "unfiltered"  # Not in `Meta`, where a mixin listed first would replace it.
         return model
 
 
@@ -51,6 +53,8 @@ class BaseModel(
     sqid = SqidField()
 
     objects = BaseQuerySet.as_manager()
+    unfiltered = UnfilteredManager()
+    query_class = Query  # What `objects` starts from. `iam` replaces it, to leave out what someone may not view.
 
     class Meta:
         abstract = True

@@ -1,4 +1,5 @@
-// A relation named after a model field reads that field. Other relations are granted.
+// A relation with one type reads the model field of that name.
+// One with several types is granted, by sharing the record.
 
 definition notes/folder {
     relation created_by: auth/user

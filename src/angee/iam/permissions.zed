@@ -1,0 +1,8 @@
+// Only admins see roles, rules and grants: what no rule allows is refused.
+
+definition auth/user {
+    // The record itself: everyone may view their own user.
+    relation self: auth/user // id
+
+    permission view = self
+}

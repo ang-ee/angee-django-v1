@@ -1,13 +1,24 @@
 from computedfields.models import active_resolver, preupdate_dependent, update_computedfields, update_dependent
 from django.core.exceptions import FieldError
-from django.db import transaction
+from django.db import models, transaction
+from django.db.models.sql import Query
 
+from angee.base.current_user import override
 from angee.base.querysets.stamped import StampedQuerySet
 from angee.base.signals import rows_written
+
+# A computed value is the same for everyone, so it is calculated from all records, whoever saves.
+active_resolver._compute = override(None)(active_resolver._compute)
+active_resolver._bulk_updater = override(None)(active_resolver._bulk_updater)
 
 
 class BaseQuerySet(StampedQuerySet):
     """Also keep computed fields correct when many rows are written at once."""
+
+    def __init__(self, model=None, query=None, using=None, hints=None):
+        if query is None:
+            query = model.query_class(model)
+        super().__init__(model, query, using, hints)
 
     def update(self, **values):
         fields = {self.model._meta.get_field(name).name for name in values}
@@ -40,3 +51,10 @@ class BaseQuerySet(StampedQuerySet):
         if objs:
             rows_written.send(self.model)
         return objs
+
+
+class UnfilteredManager(models.Manager.from_queryset(BaseQuerySet)):
+    """Every record, whoever the current user is. Django saves, deletes and checks links with it."""
+
+    def get_queryset(self):
+        return self._queryset_class(self.model, Query(self.model), self._db, self._hints)

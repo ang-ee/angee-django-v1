@@ -17,6 +17,7 @@ from strawberry.types import get_object_definition
 from strawberry_django.optimizer import DjangoOptimizerExtension
 from strawberry_django_hasura import HasuraResource, hasura_config
 
+from angee.base import current_user
 from angee.graphql.changes import ChangedExtension
 from angee.graphql.errors import explain
 from angee.graphql.live import is_live, live_answers, recording_tables
@@ -38,6 +39,11 @@ class Schema(strawberry.Schema):
     async def execute(self, *args, **kwargs):
         return await in_thread(self.execute_sync)(*args, **kwargs)
 
+    def execute_afresh(self, *args, **kwargs):
+        """Forget what was remembered about the user first, because a WebSocket stays open for hours."""
+        with current_user.override(current_user.get_current_user()):
+            return self.execute_sync(*args, **kwargs)
+
     async def stream(self, query, *, operation_name=None, **kwargs):
         """Answer an operation sent over a WebSocket."""
         kwargs["operation_name"] = operation_name
@@ -49,12 +55,12 @@ class Schema(strawberry.Schema):
         if operation and operation.operation is not OperationType.SUBSCRIPTION:
             return self.answer(query, **kwargs)
         if operation and is_live(self._schema, document, operation):
-            read = partial(in_thread(recording_tables, live_threads), self.execute_sync, query, **kwargs)
+            read = partial(in_thread(recording_tables, live_threads), self.execute_afresh, query, **kwargs)
             return live_answers(read, kwargs["context_value"]["ws"])
         return await super().stream(query, **kwargs)
 
     async def answer(self, *args, **kwargs):
-        yield await self.execute(*args, **kwargs)
+        yield await in_thread(self.execute_afresh)(*args, **kwargs)
 
     def process_errors(self, errors, execution_context=None):
         # Not calling super(): it logs every error with the text of the request, which can hold a password.
@@ -101,7 +107,7 @@ def build_schema(name, modules):
         extensions=[
             ChangedExtension,
             PreviewExtension,
-            DjangoOptimizerExtension,
+            lambda: DjangoOptimizerExtension(prefetch_custom_queryset=True),  # Uses each model's `objects`.
             lambda: QueryDepthLimiter(max_depth=10),
         ],
     )

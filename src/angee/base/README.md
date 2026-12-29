@@ -49,6 +49,8 @@ from notes.models import Note
 Note.objects.filter(rating=5)
 ```
 
+With [`iam`](../iam/README.md) installed, `objects` leaves out what the current user may not view. It does so by extending `BaseModel` with a `query_class`. `Note.unfiltered` has every record.
+
 This is the final model, with the fields of every addon. [django-compose](https://github.com/ang-ee/django-compose) puts it in place of the declaration once all models are loaded, before any app's `ready()`.
 
 **The exception is `models.py`.** It is loaded before the final models exist, so there:

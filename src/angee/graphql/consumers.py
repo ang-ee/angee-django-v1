@@ -19,6 +19,7 @@ class GraphQLConsumer(GraphQLWSConsumer):
     """Runs everything on a WebSocket as the user who opened it, for as long as they are signed in."""
 
     async def connect(self):
+        # Strawberry starts a task in here, and a task keeps the current user it was started with.
         with current_user.override(self.scope["user"]):
             await super().connect()
         self.checking = asyncio.create_task(self.check_user())
