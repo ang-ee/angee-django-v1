@@ -1,6 +1,6 @@
 # angee.iam
 
-Users, roles, and who may do what. Each app writes its rules next to its models, and every query leaves out what the current user may not view.
+Users, roles, and who may do what. Each app writes its rules next to its models, and every query leaves out what the current user may not view. A user is a person or an agent: the same rules hold for both.
 
 ## An example
 
@@ -25,12 +25,12 @@ definition notes/note {
 }
 ```
 
-A note may be viewed by whoever may change it, by the people and groups it is shared with, and by everyone who may view its folder.
+A note may be viewed by whoever may change it, by the users and groups it is shared with, and by everyone who may view its folder.
 
 Ordinary Django code then follows the rules:
 
 ```python
-Note.objects.all()                                  # the notes this person may view
+Note.objects.all()                                  # the notes this user may view
 Note.objects.select_related("folder")               # a folder they may not view is None
 Folder.objects.annotate(note_count=Count("notes"))  # counts only the notes they may view
 user.has_perm("notes.change_note", note)
@@ -41,12 +41,22 @@ user.has_perm("notes.change_note", note)
 | Word | Means | Lives in |
 |---|---|---|
 | Permission | Something one may do: Django's `view`, `add`, `change` and `delete`, or a name of your own | The rule |
-| Relation | How a person, a group or another record is linked to this one, such as `created_by` or `viewer` | The rule |
+| Relation | How a user, a group or another record is linked to this one, such as `created_by` or `viewer` | The rule |
 | [Rule](docs/rules.md) | The relations and permissions of one model | `permissions.zed`, then the `Rule` table |
-| [Grant](docs/roles.md#sharing-one-record) | One person or group holds a relation on one record | The `Grant` table |
+| [Grant](docs/roles.md#sharing-one-record) | One user or group holds a relation on one record | The `Grant` table |
 | [Role](docs/roles.md) | Permissions for every record of a model. The role `admin` may do everything | The `Role` table |
 
-The rules are written in [Zed](https://authzed.com/docs/spicedb/concepts/schema), the language of SpiceDB. There is no SpiceDB server: the rules become part of Django's own SQL. In SpiceDB's words, a rule is a definition and a grant is a relationship.
+## The language
+
+The rules use a small part of [Zed](https://authzed.com/docs/spicedb/concepts/schema), the language of SpiceDB. There is no SpiceDB server: the rules become part of Django's own SQL. In SpiceDB's words, a rule is a definition and a grant is a relationship.
+
+| | |
+|---|---|
+| Same as in Zed | `definition`, `relation`, `permission`, `+`, `&`, `->`, `nil`, `auth/group#member` |
+| Left out | `-`, `.any()`, `.all()`, caveats, expiry, everyone as `user:*`, and permissions that follow a tree |
+| Our own | The comment after a relation, which says [where it comes from](docs/rules.md#relations), and `any` for a `GenericForeignKey` |
+
+Whoever knows Zed can read these rules. But SpiceDB ignores comments, and with them our conditions, so the same file could give more access there.
 
 ## Not there yet
 

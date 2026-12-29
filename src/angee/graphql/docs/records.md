@@ -82,7 +82,7 @@ def add_comment(self, target: CommentableID, body: str) -> Comment | None:
     return models.Comment.objects.create(target=get_record(target, CommentableMixin), body=body)
 ```
 
-`get_record` finds the model from the id and reads the record through its manager. A record this person may not see is not found, and one without the mixin is refused. A `target` this person may not see is `null`.
+`get_record` finds the model from the id and reads the record through its manager. A record this user may not see is not found, and one without the mixin is refused. A `target` this user may not see is `null`.
 
 To list many targets, load them with Django's `GenericPrefetch`. That takes one query for each kind of record.
 

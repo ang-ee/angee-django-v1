@@ -43,7 +43,7 @@ Write an ordinary function, not `async def`. Each query and mutation runs whole 
 ## Conventions
 
 - **Names** start with the verb, then the app and model: `publish_notes_note`.
-- **The result** is the record that was changed or created, or `null` when this person may no longer see it. When the answer isn't a record, such as a connection test, it is a small type of its own.
+- **The result** is the record that was changed or created, or `null` when this user may no longer see it. When the answer isn't a record, such as a connection test, it is a small type of its own.
 - **Results may always be `null`,** so one refused mutation doesn't empty the answers of the others.
 - **`version`** is required with every change to a versioned record, and in its update form. An outdated one is refused.
 - **A refusal** is an [error](errors.md), never a result.
@@ -71,7 +71,7 @@ The answer to every mutation names the resources it changed, and the client relo
 {"data": {...}, "extensions": {"changed": ["notes_folders", "notes_notes"]}}
 ```
 
-It covers everything the mutation wrote, also in other addons, and values calculated from it: a new note changes `notes_folders`, because a folder shows `note_count`. Other people's pages use [live queries](live-updates.md).
+It covers everything the mutation wrote, also in other addons, and values calculated from it: a new note changes `notes_folders`, because a folder shows `note_count`. Other users' pages use [live queries](live-updates.md).
 
 - **Calculate a value from other records with `@computed` or `annotate`,** never in a plain property. That is how the server knows what it depends on. Write `annotate` as an expression, not as a function of `info`, which can't be read in advance.
 - **Write many rows with a queryset of a `BaseModel`,** such as `update()` or `bulk_create()`. Django itself doesn't report those writes. `bulk_create()` refuses `ignore_conflicts` and `update_conflicts`, and `update()` refuses `version`.

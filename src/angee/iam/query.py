@@ -1,23 +1,28 @@
 """Leaves out of every query what the current user may not view, also where it joins or counts another table."""
 
 from functools import cache
+from typing import Any
 
 from django.apps import apps
 from django.core.exceptions import EmptyResultSet, FullResultSet
-from django.db.models import Q
-from django.db.models.sql.datastructures import Join
+from django.db.backends.base.base import BaseDatabaseWrapper
+from django.db.models import BooleanField, Expression, Model, Q
+from django.db.models.sql.compiler import SQLCompiler
+from django.db.models.sql.datastructures import BaseTable, Join
 from django.db.models.sql.where import AND, WhereNode
 
 from angee.base import current_user
 from angee.base.models import BaseModel
 from angee.iam.access import EVERY, access_of
-from angee.iam.cte import FilteredQuery, where
+from angee.iam.cte import CTEQuery, Sql
+
+type Table = BaseTable | Join
 
 
 class PermissionJoin(Join):
     """Joins only the records that the current user may view."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         link = getattr(self.join_field, "remote_field", None)
         # The parent of a child model holds the rest of the same record, and the child's own rule decides.
@@ -25,12 +30,12 @@ class PermissionJoin(Join):
         # Any other record may be hidden, also where the link is required. A LEFT JOIN then keeps the row.
         self.nullable = self.nullable or not self.is_parent
 
-    def as_sql(self, compiler, connection):
+    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> Sql:
         sql, params = super().as_sql(compiler, connection)
         if self.is_parent:
             return sql, params
         try:
-            condition, condition_params = compiler.compile(viewable(self))
+            condition, condition_params = compiler.compile(viewable(self))  # type: ignore[arg-type]
         except FullResultSet:
             return sql, params
         except EmptyResultSet:
@@ -38,51 +43,55 @@ class PermissionJoin(Join):
         return f"{sql} AND ({condition})", [*params, *condition_params]
 
 
-class PermissionQuery(FilteredQuery):
+class Viewable(Expression):
+    """The condition for the main table of a query. Like a join, it looks up the current user when it is written."""
+
+    output_field = BooleanField()
+
+    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> Sql:
+        query = compiler.query
+        used = (alias for alias in query.alias_map if query.alias_refcount[alias])
+        table = query.alias_map[next(used, None) or query.get_initial_alias()]
+        return compiler.compile(viewable(table))  # type: ignore[arg-type]
+
+
+class PermissionQuery(CTEQuery):
     """The query of every queryset that doesn't come from `Model.unfiltered`."""
 
     join_class = PermissionJoin
 
-    def condition(self):
-        """Return the condition of the main table, the first one in use. `PermissionJoin` adds those of the others."""
-        if self.combinator:  # The parts of a union are filtered one by one.
-            return WhereNode()
-        used = (alias for alias in self.alias_map if self.alias_refcount[alias])
-        return viewable(self.alias_map[next(used, None) or self.get_initial_alias()])
-
-    def has_filters(self):
-        """Django asks this before `tags.clear()` and `tags.remove()`, which would otherwise take hidden tags too."""
-        return True
-
-    def chain(self, klass=None):
-        query = super().chain(klass)
-        if klass:  # `update()` goes on with Django's UpdateQuery, which wouldn't add the condition itself.
-            query.where = WhereNode([query.where, PermissionQuery.condition(query)], AND)
-        return query
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.where.add(Viewable(), AND)
 
 
-def viewable(table):
+def viewable(table: Table) -> WhereNode:
     """Return the condition for the rows of a table in a query that the current user may view."""
     user, model = current_user.get_current_user(), protected_models().get(table.table_name)
-    if user is None or model is None:
+    if current_user.in_sudo() or model is None:
         return WhereNode()
+    assert user is not None  # Only a `sudo` can be without a user.
     condition = viewable_links(model, user) if model._meta.auto_created else access_of(user).condition(model, "view")
-    return where(model, condition, table.table_alias)
+    # `add_q` would do this too, but could take a field for an annotation of the same name.
+    node = model._base_manager.filter(condition).query.where
+    if not table.table_alias or table.table_alias == table.table_name:
+        return node
+    return node.relabeled_clone({table.table_name: table.table_alias})
 
 
-def viewable_links(through, user):
+def viewable_links(through: type[Model], user: current_user.User) -> Q:
     """Return the condition for the rows of a many-to-many table: both records must be viewable."""
     condition = Q()
     for field in through._meta.fields:
         if field.related_model and issubclass(field.related_model, BaseModel):
             access = access_of(user)
             if access.condition(field.related_model, "view") != EVERY:
-                condition &= Q(**{f"{field.name}__in": access.records(field.related_model, "view")})
+                condition &= Q(**{f"{field.name}__in": access.subquery(field.related_model, "view")})
     return condition
 
 
 @cache
-def protected_models():
+def protected_models() -> dict[str, type[Model]]:
     models = apps.get_models(include_auto_created=True)
     return {
         model._meta.db_table: model

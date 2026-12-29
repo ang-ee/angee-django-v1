@@ -1,12 +1,14 @@
 """Finds schema files that no schema uses."""
 
 import ast
+from collections.abc import Iterator, Sequence
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 from pkgutil import iter_modules
+from typing import Any
 
-from django.apps import apps
+from django.apps import AppConfig, apps
 from django.conf import settings
 from django.core import checks
 from django.utils.module_loading import module_has_submodule
@@ -16,7 +18,7 @@ ROOTS = {"Query", "Mutation", "Subscription"}
 
 
 @checks.register
-def check_schema_files(app_configs, **kwargs):
+def check_schema_files(app_configs: Sequence[AppConfig] | None, **kwargs: Any) -> Iterator[checks.CheckMessage]:
     for app in app_configs or apps.get_app_configs():
         if not module_has_submodule(app.module, "schema"):
             continue
@@ -39,7 +41,10 @@ def check_schema_files(app_configs, **kwargs):
                 )
 
 
-def defines_schema(module):
+def defines_schema(module: str) -> bool:
     """Whether a module has a class such as `Query`. Importing it could change what the schemas share."""
-    source = ast.parse(Path(find_spec(module).origin).read_bytes())
+    spec = find_spec(module)
+    if not spec or not spec.origin:  # A folder without `__init__.py`.
+        return False
+    source = ast.parse(Path(spec.origin).read_bytes())
     return any(isinstance(node, ast.ClassDef) and node.name in ROOTS for node in source.body)

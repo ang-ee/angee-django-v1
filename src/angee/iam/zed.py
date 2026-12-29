@@ -16,43 +16,45 @@ definition notes/note {
 
 import ast
 import re
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from typing import Any
 
 from django.apps import apps
 from django.conf import settings
-from django.contrib.admin.utils import get_fields_from_path
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRel
 from django.core.exceptions import FieldDoesNotExist, FieldError, ValidationError
-from django.db.models import ForeignKey, Q
+from django.db.models import ForeignKey, Model, Q
+from django.db.models.constants import LOOKUP_SEP
 
 DEFINITION = re.compile(r"^definition (\S+) \{\n(.*?)^\}", re.M | re.S)
 RELATION = re.compile(r"relation (\w+): (\S+(?: \| \S+)*)(?: // (.+))?")
 PERMISSION = re.compile(r"permission (\w+) = ([^/]+)(?://.*)?")
 SOURCE = re.compile(r"(?:the (?P<name>\w+) (?P<kind>group|role)|(?P<path>[\w.]+))?(?:(?:^| )where (?P<where>.+))?")
 CONDITION = re.compile(r"([\w.]+) (!?=) (\S+)")
-VALUES = {"true": True, "false": False, "null": None, '""': ""}
+VALUES: dict[str, Any] = {"true": True, "false": False, "null": None, '""': ""}
 
 
 @dataclass(frozen=True)
 class Relation:
     """One relation of a rule, and where it comes from. Without a path or a holder, it is granted."""
 
-    types: tuple
-    path: str | None  # Such as "folder__company".
-    holder: tuple | None  # Such as ("role", "admin"), for `// the admin role`.
+    types: tuple[str, ...]
+    path: str  # Such as "folder__company".
+    holder: tuple[str, str] | None  # Such as ("role", "admin"), for `// the admin role`.
     where: Q
 
     @property
-    def is_generic(self):
+    def is_generic(self) -> bool:
         return self.types == ("any",)
 
-    def parents(self, model):
+    def parents(self, model: type[Model]) -> list[type[Model]]:
         """Return the models that this relation of `model` can lead to."""
         if not self.is_generic:
-            return [model for type in self.types if (model := model_of(type))]
+            return [parent for type in self.types if (parent := model_of(type))]
         # A GenericForeignKey can lead to any model. Those meant declare a GenericRelation back.
-        link = model._meta.get_field(self.path)
+        link = field_at(model, self.path)
         fields = [rel.field for rel in model._meta.get_fields(include_hidden=True) if isinstance(rel, GenericRel)]
         names = link.ct_field, link.fk_field
         return [field.model for field in fields if (field.content_type_field_name, field.object_id_field_name) == names]
@@ -62,16 +64,18 @@ class Relation:
 class Definition:
     """A rule that has been read: its relations and permissions by name."""
 
-    relations: dict
-    permissions: dict
+    relations: dict[str, Relation]
+    permissions: dict[str, ast.expr]
 
-    def expand(self, expression):
+    def expand(self, expression: ast.expr) -> tuple[set[str], list[ast.expr]]:
         """Return the permissions of this model that an expression includes, and the other parts of the sum.
 
         With `view = change + viewer` and `change = created_by`, `view` includes the permissions `view` and
         `change`, and has the parts `viewer` and `created_by`.
         """
-        permissions, parts, rest = set(), {}, [expression]
+        permissions: set[str] = set()
+        parts: dict[str, ast.expr] = {}
+        rest = [expression]
         while rest:
             match rest.pop(0):
                 case ast.BinOp(left, ast.Add(), right):
@@ -85,7 +89,19 @@ class Definition:
         return permissions, list(parts.values())
 
 
-def split(text):
+def read_policy(rules: Iterable[tuple[str, str]]) -> dict[str, Definition]:
+    """Return the definitions for pairs of a type and its text, as {type: definition}. Skip those of removed apps."""
+    policy = {}
+    for type, text in rules:
+        if model_of(type):
+            try:
+                policy[type] = parse(text)
+            except ValidationError as error:
+                raise ValidationError(f"{type}: {error.message}") from None
+    return policy
+
+
+def split(text: str) -> list[tuple[str, str]]:
     """Return the (type, text) of each definition in a file."""
     if rest := re.sub(r"//.*", "", DEFINITION.sub("", text)).strip():
         raise ValidationError(f"Not a definition: {rest.splitlines()[0]}")
@@ -93,9 +109,10 @@ def split(text):
 
 
 @cache
-def parse(text):
+def parse(text: str) -> Definition:
     """Return the definition for the text of a rule: the lines between the braces."""
-    relations, permissions = {}, {}
+    relations: dict[str, Relation] = {}
+    permissions: dict[str, ast.expr] = {}
     for line in filter(None, map(str.strip, text.splitlines())):
         relation, permission = RELATION.fullmatch(line), PERMISSION.fullmatch(line)
         if (match := relation or permission) and match[1] in relations | permissions:
@@ -111,13 +128,13 @@ def parse(text):
     return Definition(relations, permissions)
 
 
-def parse_relation(name, types, comment):
+def parse_relation(name: str, type_list: str, comment: str | None) -> Relation:
     source = SOURCE.fullmatch(comment or "")
     if not source:
         raise ValidationError(f"{name}: expected `// path where field = value`, not {comment}")
-    types = tuple(types.split(" | "))
+    types = tuple(type_list.split(" | "))
     holder = (source["kind"], source["name"]) if source["name"] else None
-    path = source["path"] or (name if len(types) == 1 and not holder else None)
+    path = source["path"] or (name if len(types) == 1 and not holder else "")
     where = Q()
     for condition in filter(None, (source["where"] or "").split(", ")):
         if not (match := CONDITION.fullmatch(condition)):
@@ -125,10 +142,10 @@ def parse_relation(name, types, comment):
         field, sign, value = match.groups()
         same = Q(**{lookup(field): VALUES.get(value, value)})
         where &= same if sign == "=" else ~same
-    return Relation(types, path and lookup(path), holder, where)
+    return Relation(types, lookup(path), holder, where)
 
 
-def parse_expression(text):
+def parse_expression(text: str) -> ast.expr:
     """Return Python's syntax tree. Zed's operators exist in Python with the same precedence, `->` as a dot."""
     if re.search(r"[.#]", text):  # Python would read a link, and a comment.
         raise ValidationError(f"Not an expression: {text}")
@@ -145,12 +162,20 @@ def parse_expression(text):
     return tree
 
 
-def lookup(path):
-    return path.replace(".", "__")
+def lookup(path: str) -> str:
+    return path.replace(".", LOOKUP_SEP)
+
+
+def field_at(model: type[Model], path: str) -> Any:
+    """Return the last field of a path such as `project__company`."""
+    for name in path.split(LOOKUP_SEP):
+        field: Any = model._meta.get_field(name)
+        model = field.related_model
+    return field
 
 
 @cache
-def model_of(type):
+def model_of(type: str) -> type[Model] | None:
     """Return the model of a type such as `agents/tool_grant`, or None if there is none: its app may be gone."""
     try:
         app, name = type.split("#")[0].split("/")
@@ -159,22 +184,25 @@ def model_of(type):
         return None
 
 
-def check(policy):
+def validate_policy(policy: Mapping[str, Definition]) -> None:
     """Refuse rules that name something that doesn't exist, or a permission that depends on itself."""
-    checked, types = set(), {}
+    checked: set[tuple[str, str]] = set()
+    types: dict[type[Model], str] = {}
     for type, definition in policy.items():
-        if (other := types.setdefault(model_of(type), type)) != type:
+        if not (model := model_of(type)):
+            raise ValidationError(f"There is no model for {type}.")
+        if (other := types.setdefault(model, type)) != type:
             raise ValidationError(f"{type} and {other} are the same model.")
         for name, relation in definition.relations.items():
             try:
-                check_relation(model_of(type), relation)
+                validate_relation(model, relation)
             except (FieldDoesNotExist, FieldError, ValueError) as error:
                 raise ValidationError(f"{type}, relation {name}: {error}") from None
         for permission in definition.permissions:
-            check_permission(policy, type, permission, (), checked)
+            validate_permission(policy, type, permission, (), checked)
 
 
-def check_relation(model, relation):
+def validate_relation(model: type[Model], relation: Relation) -> None:
     model._base_manager.filter(relation.where)
     if relation.is_generic:
         if not isinstance(model._meta.get_field(relation.path), GenericForeignKey):
@@ -183,7 +211,7 @@ def check_relation(model, relation):
         targets = {model_of(type) for type in relation.types}
         if None in targets:
             raise ValueError(f"there is no model for {' | '.join(relation.types)}")
-        field = get_fields_from_path(model, relation.path)[-1]
+        field = field_at(model, relation.path)
         target = model if relation.path == "id" else field.related_model
         if targets != {target}:
             raise ValueError(f"the field {field.name} leads to {target}")
@@ -191,7 +219,13 @@ def check_relation(model, relation):
             raise ValueError(f"the field {field.name} has a `to_field`, which rules can't follow")
 
 
-def check_permission(policy, type, name, seen, checked):
+def validate_permission(
+    policy: Mapping[str, Definition],
+    type: str,
+    name: str,
+    seen: tuple[tuple[str, str], ...],
+    checked: set[tuple[str, str]],
+) -> None:
     if (type, name) in seen:
         raise ValidationError(f"{type}: {name} depends on itself.")
     if (type, name) in checked:
@@ -207,16 +241,17 @@ def check_permission(policy, type, name, seen, checked):
                 link = definition.relations.get(relation)
                 if not link or not link.path:
                     raise ValidationError(f"{type}: {relation} is not a link to a record.")
-                parents = link.types
-                if link.is_generic:  # A parent without this permission gives none to its children.
-                    models = link.parents(model_of(type))
+                parents: Sequence[str] = link.types
+                if link.is_generic and (model := model_of(type)):
+                    # A parent without this permission gives none to its children.
+                    models = link.parents(model)
                     parents = [t for t in policy if model_of(t) in models and permission in policy[t].permissions]
                 for parent in parents:
-                    check_permission(policy, parent, permission, (*seen, (type, name)), checked)
+                    validate_permission(policy, parent, permission, (*seen, (type, name)), checked)
             case ast.Name(other) if other in definition.relations and node not in followed:
-                relation = definition.relations[other]
-                if relation.path and relation.types not in (("auth/user",), ("auth/group#member",)):
-                    raise ValidationError(f"{type}: {other} is a record, not a person. Write `{other}->{name}`.")
+                held = definition.relations[other]
+                if held.path and held.types not in (("auth/user",), ("auth/group#member",)):
+                    raise ValidationError(f"{type}: {other} is a record, not a user. Write `{other}->{name}`.")
             case ast.Name(other) if other not in definition.relations and other != "nil":
-                check_permission(policy, type, other, (*seen, (type, name)), checked)
+                validate_permission(policy, type, other, (*seen, (type, name)), checked)
     checked.add((type, name))

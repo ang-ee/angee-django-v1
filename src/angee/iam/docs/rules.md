@@ -4,11 +4,11 @@ An app declares the rules for its models in `permissions.zed`, one `definition` 
 
 A model has one definition, in one file. `migrate` refuses a second, also from another app.
 
-What no rule allows is refused. A model without a definition is for admins, and for people whose [role](roles.md) covers it.
+What no rule allows is refused. A model without a definition is for admins, and for users whose [role](roles.md) covers it.
 
 ## Relations
 
-A relation links the record to people, groups or another record:
+A relation links the record to users, groups or another record:
 
 | Write | It means |
 |---|---|
@@ -57,14 +57,14 @@ Whoever may view the order may now view its files, and `order.files.all()` works
 |---|---|
 | `viewer` | Those who hold the relation |
 | `change` | Those with this model's other permission |
-| `folder->view` | Those who may view the folder. `folder` alone is refused, because a folder isn't a person |
+| `folder->view` | Those who may view the folder. `folder` alone is refused, because a folder isn't a user |
 | `a + b` | Either |
 | `a & b` | Both |
-| `nil` | Nobody but admins, and people whose role covers it |
+| `nil` | Nobody but admins, and users whose role covers it |
 
 `+` goes before `&`, as in Python: `a + b & c` is `(a + b) & c`. Write the brackets.
 
-There is no "except". When fewer people may see some records, give those a relation of their own:
+There is no "except". When fewer users may see some records, give those a relation of their own:
 
 ```
 relation ordinary_company: arp/company // company where is_cost = false
@@ -77,7 +77,9 @@ One permission doesn't include another by itself. Write `view = change + …` if
 
 ## Editing rules in a running project
 
-`manage.py migrate` copies every `permissions.zed` to the `Rule` table, and only the table counts from then on. A changed file does nothing until the next `migrate`, which also deletes the rules that no file has any more. An edited rule stays, and does nothing while its app is gone. A link to a record of a removed app gives nobody access, and `migrate` refuses it until the rule is corrected.
+`manage.py check` finds mistakes in every `permissions.zed`. Django runs it before each `migrate`, so a wrong rule stops it before anything changes.
+
+`manage.py migrate` then copies the files to the `Rule` table, and only the table counts from then on. A changed file does nothing until the next `migrate`, which also deletes the rules that no file has any more. An edited rule stays, and does nothing while its app is gone. A link to a record of a removed app gives nobody access, and `migrate` refuses it until the rule is corrected.
 
 A rule can also be edited in the table. It applies from the next query, and `migrate` leaves an edited rule alone:
 
@@ -87,6 +89,6 @@ rule.text = "..."  # the lines between the braces
 rule.save()
 ```
 
-**`save()` refuses a bad rule:** one with a field, relation or permission that doesn't exist, a link used as if it were a person, a field that links to another type or has a `to_field`, a name that is written twice, a second rule for the same model, or a permission that depends on itself. A queryset's `update()` doesn't check, so don't edit rules with it: a rule that can't be read stops every filtered query.
+**`save()` refuses a bad rule:** one with a field, relation or permission that doesn't exist, a link used as if it were a user, a field that links to another type or has a `to_field`, a name that is written twice, a second rule for the same model, or a permission that depends on itself. A queryset's `update()` and `bulk_create()` don't check, so don't edit rules with them: a rule that can't be read stops every filtered query.
 
 A renamed field is caught in the same way: the relation with its old name is refused by the next `migrate`.

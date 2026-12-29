@@ -51,7 +51,7 @@ Leave `lines` out to keep them as they are. Everything is saved together, or not
 
 - **Give the document `VersionedMixin`.** Its `version` is then required, and every save raises it. So a line that someone else just added is never deleted by accident: the save is refused as outdated.
 - **An `id` that isn't a line of this document is refused.**
-- **Lines this person can't see** are neither changed nor deleted.
+- **Lines this user can't see** are neither changed nor deleted.
 
 ## Errors
 

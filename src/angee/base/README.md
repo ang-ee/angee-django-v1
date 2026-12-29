@@ -53,13 +53,15 @@ With [`iam`](../iam/README.md) installed, `objects` leaves out what the current 
 
 This is the final model, with the fields of every addon. [django-compose](https://github.com/ang-ee/django-compose) puts it in place of the declaration once all models are loaded, before any app's `ready()`.
 
-**The exception is `models.py`.** It is loaded before the final models exist, so there:
+**The exception is `models.py`,** and every module it imports. They are loaded before the final models exist, so there:
 
 | To | Write |
 |---|---|
 | Link to a model | `models.ForeignKey("notes.Folder", ...)` |
-| Use a model in a method | Import it inside the method |
+| Use a model of another app in a method | `from notes import models as notes` at the top, and `notes.Note` in the method |
 | Connect a signal | `@receiver(post_save, sender="notes.Note")` |
+
+`from notes.models import Note` would keep the declaration there, without `objects` and the fields of other addons.
 
 ## Rules
 

@@ -1,3 +1,5 @@
+from typing import Any
+
 from django.db import models
 
 
@@ -7,7 +9,7 @@ class StateMixin(models.Model):
     class Meta:
         abstract = True
 
-    def refresh_from_db(self, *args, **kwargs):
+    def refresh_from_db(self, *args: Any, **kwargs: Any) -> None:
         self._refreshing = True  # `StateDescriptor` reads it.
         try:
             super().refresh_from_db(*args, **kwargs)

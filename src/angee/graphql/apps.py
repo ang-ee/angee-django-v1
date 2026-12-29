@@ -1,12 +1,12 @@
-from importlib import import_module
-
 from django.apps import AppConfig
 
 
 class GraphQLConfig(AppConfig):
     name = "angee.graphql"
 
-    def ready(self):
-        import_module("angee.graphql.changes")  # Every process reports its writes, also a background worker.
-        import_module("angee.graphql.checks")
-        import_module("angee.graphql.types").name_enums()
+    def ready(self) -> None:
+        # `changes` is loaded here so that every process reports its writes, also a background worker.
+        from angee.graphql import changes, checks
+        from angee.graphql.types import name_enums
+
+        name_enums()

@@ -1,18 +1,104 @@
-from computedfields.models import ComputedFieldsModel
+from collections.abc import Iterable, Iterator, Sequence
+from typing import Any, ClassVar, Self, cast
+
+from computedfields.models import (
+    ComputedFieldsModel,
+    preupdate_dependent,
+    update_computedfields,
+    update_dependent,
+)
+from computedfields.resolver import active_resolver
 from django.core import checks
 from django.core.exceptions import FieldError
+from django.db import models, transaction
 from django.db.models.base import ModelBase
+from django.db.models.options import Options
 from django.db.models.sql import Query
 from django_compose.models import Composable
 
+from angee.base.current_user import sudo
 from angee.base.fields import SqidField
+from angee.base.models.stamped import StampedQuerySet
 from angee.base.models.state import StateMixin
 from angee.base.models.time_stamped import TimeStampedMixin
 from angee.base.models.user_stamped import UserStampedMixin
-from angee.base.querysets import BaseQuerySet, UnfilteredManager
+from angee.base.signals import rows_written
 
-OPTIONS = ("title_field", "search_fields", "icon")
 TITLES = ("title", "name", "label", "display_name")
+
+
+# A computed value is the same for everyone, so it is calculated from all records, whoever saves.
+active_resolver._compute = sudo(active_resolver._compute)  # type: ignore[method-assign]
+active_resolver._bulk_updater = sudo(active_resolver._bulk_updater)  # type: ignore[method-assign]
+
+
+class BaseQuerySet[M: BaseModel](StampedQuerySet[M]):
+    """Also keep computed fields correct when many rows are written at once."""
+
+    def __init__(
+        self,
+        model: type[M] | None = None,
+        query: Query | None = None,
+        using: str | None = None,
+        hints: dict[str, Any] | None = None,
+    ) -> None:
+        if query is None and model is not None:  # Django copies a queryset without one.
+            query = model.query_class(model)
+        super().__init__(model, query, using, hints)
+
+    def update(self, **values: Any) -> int:
+        fields = {self.model._meta.get_field(name).name for name in values}
+        if computed := fields & set(active_resolver.get_computedfields(self.model)):
+            raise FieldError(f"Computed fields cannot be updated: {', '.join(sorted(computed))}.")
+
+        fields |= {field.name for field in self.model.auto_now_fields()}
+        if active_resolver.get_local_mro(self.model, fields) or active_resolver.get_model_updates(self.model, fields):
+            with transaction.atomic():
+                # The update may change which rows this queryset matches.
+                rows = self.model._base_manager.filter(pk__in=list(self.values_list("pk", flat=True)))
+                old = preupdate_dependent(rows, update_fields=fields)
+                count = super().update(**values)
+                update_dependent(rows, update_fields=fields, old=old)
+        else:
+            count = super().update(**values)
+        if count:
+            rows_written.send(self.model)
+        return count
+
+    @transaction.atomic
+    def bulk_create(self, objs: Iterable[M], *args: Any, **kwargs: Any) -> list[M]:
+        objs = list(objs)
+        for obj in objs:
+            update_computedfields(obj)
+        objs = super().bulk_create(objs, *args, **kwargs)
+        if active_resolver.get_model_updates(self.model):
+            rows = self.model._base_manager.filter(pk__in=[obj.pk for obj in objs])
+            update_dependent(rows, update_local=False)
+        if objs:
+            rows_written.send(self.model)
+        return objs
+
+
+BaseManager = models.Manager.from_queryset(BaseQuerySet)
+
+
+class UnfilteredManager[M: BaseModel](BaseManager[M]):
+    """Every record, whoever the current user is. Django saves, deletes and checks links with it."""
+
+    def get_queryset(self) -> BaseQuerySet[M]:
+        rows: BaseQuerySet[M] = self._queryset_class(self.model, Query(self.model), self._db, self._hints)  # type: ignore[attr-defined]
+        return rows
+
+
+class BaseOptions(Options):
+    """What `class Meta` accepts besides Django's options."""
+
+    title_field: str | None
+    search_fields: Sequence[str] | None
+    icon: str | None
+
+
+OPTIONS = tuple(BaseOptions.__annotations__)
 
 
 class BaseModelMetaclass(ModelBase):
@@ -22,7 +108,7 @@ class BaseModelMetaclass(ModelBase):
     (a mixin, as in Django) or `proxy`.
     """
 
-    def __new__(cls, name, bases, attrs, **kwargs):
+    def __new__(cls, name: str, bases: tuple[type, ...], attrs: dict[str, Any], **kwargs: Any) -> ModelBase:
         # As in Django, a model without a `Meta` uses its parent's.
         inherited_meta = next((base.Meta for base in bases if hasattr(base, "Meta")), object)
         meta = attrs.setdefault("Meta", type("Meta", (inherited_meta,), {}))
@@ -33,7 +119,7 @@ class BaseModelMetaclass(ModelBase):
             meta.abstract = True
             if not {"concrete", "extends", "inherits"} & set(kwargs):
                 kwargs["concrete"] = True
-        model = super().__new__(cls, name, bases, attrs, **kwargs)
+        model = cast("type[BaseModel]", super().__new__(cls, name, bases, attrs, **kwargs))
 
         for option in OPTIONS:
             inherited = (getattr(base._meta, option, None) for base in model.__mro__[1:] if hasattr(base, "_meta"))
@@ -41,6 +127,8 @@ class BaseModelMetaclass(ModelBase):
         if "extends" not in kwargs:  # Another addon's field must not change what names a record.
             model._meta.title_field = model._meta.title_field or next((n for n in TITLES if hasattr(model, n)), None)
         model._meta.get_latest_by = model._meta.get_latest_by or "updated_at"
+        # Otherwise Django takes the first manager that a model declares, which could be its own `unfiltered`.
+        model._meta.default_manager_name = model._meta.default_manager_name or "objects"
         model._meta.base_manager_name = "unfiltered"  # Not in `Meta`, where a mixin listed first would replace it.
         return model
 
@@ -50,22 +138,26 @@ class BaseModel(
 ):
     """The base class of every Angee model."""
 
+    _meta: ClassVar[BaseOptions]
+
     sqid = SqidField()
 
-    objects = BaseQuerySet.as_manager()
+    objects = BaseManager()  # type: ignore[assignment]
     unfiltered = UnfilteredManager()
     query_class = Query  # What `objects` starts from. `iam` replaces it, to leave out what someone may not view.
 
     class Meta:
         abstract = True
 
-    def save(self, *, update_fields=None, **kwargs):
+    # The same as in Django. Only django-computedfields still accepts these without their names.
+    def save(self, *, update_fields: Iterable[str] | None = None, **kwargs: Any) -> None:  # type: ignore[override]
         # django-computedfields would save the whole row when `update_fields` is empty.
         if update_fields is None or (update_fields := set(update_fields)):
             super().save(update_fields=update_fields, **kwargs)
 
     @classmethod
-    def check(cls, **kwargs):
+    def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
+        managers: set[models.Manager[Self]] = {*cls._meta.managers, cls._base_manager}
         return [
             *super().check(**kwargs),
             *cls._check_options(),
@@ -76,13 +168,13 @@ class BaseModel(
                     obj=cls,
                     id="angee.E001",
                 )
-                for manager in {*cls._meta.managers, cls._base_manager}
+                for manager in managers
                 if not isinstance(manager.get_queryset(), BaseQuerySet)
             ),
         ]
 
     @classmethod
-    def _check_options(cls):
+    def _check_options(cls) -> Iterator[checks.CheckMessage]:
         title, search = cls._meta.title_field, cls._meta.search_fields or []
         if title and not hasattr(cls, title):
             yield checks.Error(f"title_field refers to '{title}', which doesn't exist.", obj=cls, id="angee.E002")

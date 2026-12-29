@@ -1,10 +1,12 @@
 import asyncio
 import logging
 from functools import partial
+from typing import Any
 
 from asgiref.sync import async_to_sync
 from channels.auth import get_user
 from channels.layers import get_channel_layer
+from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.signals import user_logged_out
 from django.db import transaction
 from django.dispatch import receiver
@@ -16,19 +18,17 @@ logger = logging.getLogger(__name__)
 
 
 class GraphQLConsumer(GraphQLWSConsumer):
-    """Runs everything on a WebSocket as the user who opened it, for as long as they are signed in."""
+    """Answers GraphQL on a WebSocket, for as long as the user who opened it is signed in."""
 
-    async def connect(self):
-        # Strawberry starts a task in here, and a task keeps the current user it was started with.
-        with current_user.override(self.scope["user"]):
-            await super().connect()
+    async def connect(self) -> None:
+        await super().connect()
         self.checking = asyncio.create_task(self.check_user())
 
-    async def disconnect(self, code):
+    async def disconnect(self, code: int) -> None:
         self.checking.cancel()
         await super().disconnect(code)
 
-    async def check_user(self):
+    async def check_user(self) -> None:
         """Close when the user signs out, and when a check each minute finds no session or a disabled account."""
         try:
             while await self.stays_signed_in():
@@ -37,7 +37,7 @@ class GraphQLConsumer(GraphQLWSConsumer):
             logger.exception("Could not check who is signed in")
         await self.close()
 
-    async def stays_signed_in(self):
+    async def stays_signed_in(self) -> bool:
         user, session = self.scope["user"], self.scope["session"]
         async with self.listen_to_channel("signed_out", timeout=60, groups=[user_group(user)]) as messages:
             async for _ in messages:
@@ -49,12 +49,12 @@ class GraphQLConsumer(GraphQLWSConsumer):
         return True
 
 
-def user_group(user):
+def user_group(user: current_user.User) -> str:
     return f"user_{user.pk}"
 
 
 @receiver(user_logged_out)
-def on_signed_out(user, **kwargs):
+def on_signed_out(user: AbstractBaseUser | None, **kwargs: Any) -> None:
     if user:
         send = async_to_sync(get_channel_layer().group_send)
         transaction.on_commit(partial(send, user_group(user), {"type": "signed_out"}), robust=True)

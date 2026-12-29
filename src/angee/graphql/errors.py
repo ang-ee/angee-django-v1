@@ -11,7 +11,7 @@ from strawberry.schema.exceptions import CannotGetOperationTypeError
 logger = logging.getLogger(__name__)
 
 
-def explain(error):
+def explain(error: GraphQLError) -> None:
     """Give a Django error a code the client can act on. An unexpected one is logged and its details hidden."""
     if error.extensions:  # Whoever raised it gave it a code.
         return

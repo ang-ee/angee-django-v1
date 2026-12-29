@@ -23,5 +23,5 @@ The first request does it. Every other one with the same key changes nothing and
 - **A key is a UUID,** such as `crypto.randomUUID()` in the browser. Make a new one for each form that opens, not for each click.
 - **A failed mutation doesn't use up its key,** so a corrected form can be sent with the same one.
 - **The same key with other values** or on another mutation is refused.
-- **It works on every mutation that answers with a record,** for people who are signed in. Keys of different people have nothing to do with each other.
+- **It works on every mutation that answers with a record,** for users who are signed in. Keys of different users have nothing to do with each other.
 - **Keys last 24 hours.** `IdempotencyKey` holds a hash of the values, not the values.

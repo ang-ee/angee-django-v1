@@ -1,3 +1,5 @@
+from typing import Self
+
 from django.db import models
 
 
@@ -17,7 +19,9 @@ class StateChoices(models.TextChoices):
     Declare a member as `value, label` or `value, tone, label`.
     """
 
-    def __new__(cls, value, tone=Tone.NEUTRAL):
+    tone: Tone
+
+    def __new__(cls, value: str, tone: str = Tone.NEUTRAL) -> Self:
         member = str.__new__(cls, value)
         member._value_ = value
         member.tone = Tone(tone)

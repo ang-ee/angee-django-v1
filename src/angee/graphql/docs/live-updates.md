@@ -18,13 +18,13 @@ subscription {
 
 It receives the answer at once, and the whole new answer each time it changes, at most once a second. That includes whatever the answer is made of: a new note changes `note_count`, and a renamed folder changes every note that shows its name.
 
-- **The query runs again** when a table it read was written, as the person who asked. So the ORM applies their permissions every time. A permission given or taken away counts at once.
+- **The query runs again** when a table it read was written, as the user who asked. So the ORM applies their permissions every time. A permission given or taken away counts at once.
 - **Ask only for what is on the screen.** Every change reads all of it again, for each open page.
 - **Every write counts,** also `update()`, `bulk_create()` and those of a background worker, once it is final. Raw SQL doesn't.
 - **A page that shows one record live** passes its query to refine as `meta.gqlQuery`. With `meta.fields`, `@refinedev/hasura` 7.0.1 always sends the id as a `uuid`, so no update arrives, and no error is shown.
 - **Signing out closes the connection.** An expired session or a disabled account does within a minute.
 
-For events rather than a result, such as the words of a chat answer, write an ordinary [`@strawberry.subscription`](https://strawberry.rocks/docs/general/subscriptions). It may stay open for hours, so read data inside `with override(get_current_user()):` each time. Otherwise it goes on with the permissions the person had when it began.
+For events rather than a result, such as the words of a chat answer, write an ordinary [`@strawberry.subscription`](https://strawberry.rocks/docs/general/subscriptions). It may stay open for hours, so read data inside `with user_context(get_current_user()):` each time. Otherwise it goes on with the permissions the user had when it began.
 
 ## Running it
 

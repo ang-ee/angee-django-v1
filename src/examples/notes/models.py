@@ -19,7 +19,7 @@ class Folder(BaseModel):
     # There is no stored `note_count`: it would count notes the reader may not see, and
     # every new note would lock its folder. Queries use `annotate(note_count=Count("notes"))`.
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.name
 
 
@@ -41,21 +41,21 @@ class Note(VersionedMixin, BaseModel):
         icon = "note"
         search_fields = ["title", "body"]
 
-    def __str__(self):
+    def __str__(self) -> str:
         return self.title
 
     @computed(models.PositiveIntegerField(default=0), depends=[("self", ["body"])])
-    def word_count(self):
+    def word_count(self) -> int:
         return len(self.body.split())
 
     @transition(status, source=Status.DRAFT, target=Status.PUBLISHED)
-    def publish(self):
+    def publish(self) -> None:
         """Show the note as finished."""
 
     @transition(status, source=[Status.DRAFT, Status.PUBLISHED], target=Status.ARCHIVED)
-    def archive(self):
+    def archive(self) -> None:
         """Put the note away."""
 
     @transition(status, source=Status.ARCHIVED, target=Status.DRAFT)
-    def restore(self):
+    def restore(self) -> None:
         """Bring an archived note back as a draft."""

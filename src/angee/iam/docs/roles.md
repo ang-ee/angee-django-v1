@@ -19,7 +19,7 @@ This gives the new user the role `admin`, which may do everything, in every app.
 
 ## Who sees whom
 
-A person may view only their own user record. So `select_related("created_by")` gives `None` for the author of somebody else's note. To show people to each other, give a role the permission `iam.view_user`, or edit the rule `auth/user` in the table.
+Users may view only their own record. So `select_related("created_by")` gives `None` for the author of somebody else's note. To show users to each other, give a role the permission `iam.view_user`, or edit the rule `auth/user` in the table.
 
 ## Roles
 
@@ -32,6 +32,8 @@ support.groups.add(helpdesk)
 ```
 
 `user.has_perm("notes.view_note")`, without a record, says whether someone has a permission for all of them. A permission given directly to a user or group, as in any Django project, counts just the same.
+
+`ann.roles` has only Ann's own roles, and `ann.get_all_roles()` also those of her groups. `User.objects.with_perm()` raises an error, because rules and grants give permissions too.
 
 A rule can also name a role, [`// the auditor role`](rules.md#relations). Don't rename or delete such a role: nobody would hold it any more, and nothing warns you yet.
 
