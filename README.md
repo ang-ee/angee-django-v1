@@ -17,3 +17,5 @@ This is version 4, which is still being built.
 ## Working on Angee
 
 [Developer guidelines](docs/DEVELOPER.md): how we write code, and what to avoid.
+
+[Upgrading an addon](docs/UPGRADING.md): from v0 to v1.
