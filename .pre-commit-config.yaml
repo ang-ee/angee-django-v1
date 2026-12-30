@@ -1,0 +1,35 @@
+# Run all of it with `uvx prek run --all-files`.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+      - id: ruff-check
+        name: ruff check, imports without exceptions
+        args: [--ignore-noqa, --select, "E402,PLC0415,TID251"]
+      - id: ruff-format
+        args: [--check]
+        types_or: [python]  # Not the examples in the documentation, whose comments are aligned.
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.25.2
+    hooks:
+      - id: zizmor
+  - repo: local
+    hooks:
+      - id: ast-grep
+        name: ast-grep, imports at the top
+        language: python
+        additional_dependencies: [ast-grep-cli==0.51.4]
+        entry: ast-grep scan
+        types: [python]
+      - id: no-ast-grep-ignore
+        name: no comment that switches ast-grep off
+        language: pygrep
+        entry: ast-grep-ignore
+        types: [python]
+      - id: import-linter
+        name: import-linter, no circles
+        language: python
+        additional_dependencies: [import-linter==2.18]
+        entry: env PYTHONPATH=src lint-imports --no-cache
+        pass_filenames: false

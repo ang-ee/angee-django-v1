@@ -1,0 +1,42 @@
+# What ruff's import rules miss. See `[tool.ruff.lint]` in pyproject.toml.
+id: import-at-the-top
+language: python
+severity: error
+message: Import with a plain statement at the top of the file. If that makes a circle, move the code.
+ignores: ["**/apps.py"]
+rule:
+  any:
+    # Inside a function, class, `if` or `try`.
+    - all:
+        - any: [{kind: import_statement}, {kind: import_from_statement}]
+        - not: {inside: {kind: module}}
+    - pattern: __import__($$$)
+    # A fixed name. A calculated one is fine: that is how we find the files of the installed apps.
+    - all:
+        - any: [{pattern: import_module($$$)}, {pattern: import_string($$$)}]
+        - has: &fixed
+            field: arguments
+            has:
+              any:
+                - {kind: string, not: {has: {kind: interpolation}}}
+                - {kind: keyword_argument, has: {kind: string, not: {has: {kind: interpolation}}}}
+    - all:
+        - any: [{pattern: $_.import_module($$$)}, {pattern: $_.import_string($$$)}]
+        - has: *fixed
+    # Another name for these functions would hide them from this rule.
+    - kind: aliased_import
+      has: {field: name, regex: ^(import_module|import_string)$}
+---
+# ruff allows an import after a change to `os.environ` or `sys.path`.
+id: import-before-other-code
+language: python
+severity: error
+message: Import before any other code. If that makes a circle, move the code.
+ignores: ["**/asgi.py"]
+rule:
+  any: [{kind: import_statement}, {kind: import_from_statement}]
+  inside: {kind: module}
+  follows:
+    kind: expression_statement
+    not: {has: {kind: string}}
+    stopBy: end

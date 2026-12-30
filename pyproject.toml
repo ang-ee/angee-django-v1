@@ -10,3 +10,28 @@ django-computedfields = { git = "https://github.com/ang-ee/django-computedfields
 strawberry-django-hasura = { path = "../strawberry-django-hasura", editable = true }
 strawberry-graphql = { path = "../strawberry", editable = true }
 strawberry-graphql-django = { path = "../strawberry-django", editable = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+src = ["src"]
+namespace-packages = ["src/angee", "src/examples"]  # So that `graphql` is the library, not `angee.graphql`.
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "DJ", "TID", "PLC0415", "BLE", "S110", "S112", "SIM", "RET", "PIE", "T20", "PGH", "RUF100", "ANN"]
+ignore = ["ANN401"]  # `Any` is right where Django or Strawberry accept anything.
+
+[tool.ruff.lint.per-file-ignores]
+"**/apps.py" = ["PLC0415", "F401"]  # `ready()` loads modules that need the models, some only to register them.
+"**/asgi.py" = ["E402"]  # Django loads the apps before anything imports from them.
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.TYPE_CHECKING".msg = "Import it for everyone, at the top of the file. If that makes a circle, move the code."
+
+[tool.importlinter]
+root_packages = ["angee", "examples"]
+
+[[tool.importlinter.contracts]]
+name = "No imports in a circle"
+type = "acyclic_siblings"
+ancestors = ["angee", "examples"]
