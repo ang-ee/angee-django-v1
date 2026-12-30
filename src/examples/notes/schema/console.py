@@ -1,3 +1,5 @@
+from typing import Self
+
 import strawberry
 import strawberry_django
 from django.db.models import Count
@@ -12,6 +14,7 @@ from examples.notes import models
 @model_type(models.Folder)
 class Folder:
     id: auto
+    parent: Self | None
     name: auto
     note_count: int = strawberry_django.field(annotate=Count("notes"))
 
@@ -34,10 +37,10 @@ folders = hasura_resource(
     model=models.Folder,
     name="notes_folders",
     id_column="sqid",
-    filterable=["id", "name"],
+    filterable=["id", "parent__sqid", "name"],
     sortable=["name"],
     aggregatable=[],
-    writable=["name"],
+    writable=["parent", "name"],
     max_rows=100,
 )
 

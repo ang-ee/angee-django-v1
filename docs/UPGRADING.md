@@ -37,12 +37,13 @@ class Note(VersionedMixin, BaseModel):
 | `AuditMixin` | `UserStampedMixin`, in `BaseModel`. Filled in by itself |
 | `OwnerMixin` | `created_by`, or a `ForeignKey` of your own if the owner can change |
 | `OptimisticLockMixin`, with `revision` | `VersionedMixin`, with `version` |
+| `HierarchyMixin`, `HierarchyQuerySet` | [`TreeMixin`](#trees). The queryset comes with it |
 | `StateTransitionsMixin`, `StateTransitions` | Not needed: `BaseModel` and `django-fsm` do it |
 | `AngeeManager`, `AngeeQuerySet` | `BaseQuerySet.as_manager()` |
 | `Composable, extends="notes.Note"` | `BaseModel, extends="notes.Note"` |
 | `concrete=True` | The default |
 
-All are in [`angee.base.models`](../src/angee/base/README.md).
+All but `TreeMixin` are in [`angee.base.models`](../src/angee/base/README.md).
 
 | Instead of | Write |
 |---|---|
@@ -55,6 +56,21 @@ All are in [`angee.base.models`](../src/angee/base/README.md).
 | `instance_from_public_id(Note, id)` | `Note.objects.get(sqid=id)` |
 | An exception of your own | [Django's](../src/angee/graphql/docs/errors.md), such as `ValidationError` |
 
+### Trees
+
+`HierarchyMixin` is now `TreeMixin`, from [`angee.tree`](../src/angee/tree/README.md). It keeps a link to all `ancestors` instead of a `path`, so ordinary filters do the rest:
+
+| v0 | v1 |
+|---|---|
+| `class Folder(HierarchyMixin, AngeeDataModel)`, `class Meta(HierarchyMixin.Meta)` | `class Folder(TreeMixin, BaseModel)`. `Meta` needs nothing |
+| `hierarchy_scope_fields = ("drive",)` | Not in v1 yet. Check it in `clean()` |
+| `Folder.objects.subtree_of(folder)`, with the folder itself | `Folder.objects.filter(ancestors=folder)`, **without it** |
+| `Folder.objects.ancestors_of(folder)` | `folder.ancestors.all()` |
+| `folder.is_within(other)` | `folder == other or folder.ancestors.contains(other)` |
+| `order_by("path")` on the ancestors | `folder.get_ancestors()`, from the top down |
+| `folder.reparent(parent)` | `folder.parent = parent`, and `folder.save()` |
+| `create_forest(rows)` | `bulk_create(rows)` for each level, from the top |
+
 ## Permissions
 
 | v0 | v1 |
@@ -64,6 +80,7 @@ All are in [`angee.base.models`](../src/angee/base/README.md).
 | `folder: notes/folder // rebac:field=parent` | `folder: notes/folder // parent` |
 | `admin: angee/role // rebac:const=admin` | Remove it: the role `admin` may do everything |
 | `editor: notes/role // rebac:const=editor` | `editor: iam/role#member // the editor role` |
+| `lineage: storage/folder // rebac:lineage={…}`, `lineage->viewer` | `parent: storage/folder`, and [`parent->view`](../src/angee/iam/docs/rules.md#trees) in `permission view` |
 | `permissions.extends.zed` | Not possible: a model has one rule. For a parent of any type, use [`relation parent: any`](../src/angee/iam/docs/rules.md#a-parent-of-any-type) |
 | `read__field`, `write__field`, `authenticated` | Not in v1 yet |
 | `with actor_context(user):`, `.with_actor(user)` | `with user_context(user):` |
@@ -134,6 +151,7 @@ A client can write `@preview` on any mutation, to see what it would do.
 
 - **Public ids change,** because their prefix does. Links and ids saved elsewhere no longer work.
 - **`revision` becomes `version`.** Write `migrations.RenameField` by hand. `makemigrations` would drop the column and add a new one, because the field has another class.
+- **`path` is gone from trees.** Call `rebuild_ancestors(Folder)`, from `angee.tree.ancestors`, after migrating. It fills `ancestors` from `parent`.
 - **`is_superuser` is no longer a column.** Give those users the role `admin`.
 - **Shares** are in v0's own tables. Create a grant for each.
 
@@ -142,6 +160,6 @@ A client can write `@preview` on any mutation, to see what it would do.
 - **In `iam`:** checking changes. Only viewing is, so don't use it for real data.
 - **In `graphql`:** `display_name`, and interfaces for any record.
 - **Fields:** `EncryptedField`, `ImplClassField`, `ColorField`, `FractionalRankField`.
-- **For models:** trash, merging, trees and history.
+- **For models:** trash, merging and history, and a tree that stays in one drive or company.
 - **For addons:** `resources/` with data to load, `web/` with React, test helpers, workflows and MCP tools.
 - **Every other addon,** such as `messaging`, `storage` and `agents`.

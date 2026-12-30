@@ -108,10 +108,24 @@ class Access:
                     relation = definition.relations[name]
                     for parent in relation.parents(model):
                         wanted[relation, parent].add(permission)
+        inherited = ""
         for (relation, parent), permissions in wanted.items():
             for permission in self.widest(parent, permissions):
-                conditions.append(self.linked(model, relation, parent, permission))
-        return either([without_joins(model, condition) for condition in conditions])
+                if relation.is_inherited(model, expression, permission):
+                    inherited = permission
+                else:
+                    conditions.append(self.linked(model, relation, parent, permission))
+        condition = either([without_joins(model, condition) for condition in conditions])
+        return self.with_descendants(model, condition, inherited) if inherited else condition
+
+    def with_descendants(self, model: type[Model], condition: Q, permission: str) -> Q:
+        """Return the condition for these records of a tree and all below them."""
+        if condition in (EVERY, NONE):
+            return condition
+        records = QuerySet(model, CTEQuery(model)).filter(condition).order_by().values("pk")
+        name = f"own_{permission}_{model._meta.model_name}"
+        top = SharedSubquery(records.query, name, key=(self, model, permission, "own"))
+        return condition | without_joins(model, Q(ancestors__in=top))
 
     def widest(self, model: type[Model], permissions: set[str]) -> list[str]:
         """Leave out the permissions that another one includes: whoever may change a folder may also view it."""

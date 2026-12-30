@@ -32,7 +32,7 @@ They reach the client in `@resource` on the type, with the name of the resource.
 | `SecretField` | `@secret` on the input. It is never on the type; a `has_…` field says whether it is set |
 | `create_only=True` | `@create_only` |
 | `ForeignKey` | The linked type, never a bare id. In forms and filters, `@reference` names the type |
-| `ForeignKey("self")` named `parent` | The type's own `parent` field, which makes it a tree |
+| `ForeignKey("self")` named `parent` | The type's own `parent` field, which makes it a tree. [`TreeMixin`](../../tree/README.md) declares it |
 | `PositionField(scope="project")` | `@position`: the order people drag records into |
 
 ## Choices: one state

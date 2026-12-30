@@ -9,6 +9,7 @@ members = [
     "angee-iam",
     "angee-provenance",
     "angee-server",
+    "angee-tree",
     "examples-notes",
 ]
 
@@ -72,12 +73,14 @@ version = "4.0.0.dev0"
 source = { editable = "src/angee/iam" }
 dependencies = [
     { name = "angee-base" },
+    { name = "angee-tree" },
     { name = "django" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-tree", editable = "src/angee/tree" },
     { name = "django", specifier = ">=6.1,<6.2" },
 ]
 
@@ -119,6 +122,21 @@ requires-dist = [
     { name = "channels", specifier = ">=4.3" },
     { name = "django", specifier = ">=6.1,<6.2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
+]
+
+[[package]]
+name = "angee-tree"
+version = "4.0.0.dev0"
+source = { editable = "src/angee/tree" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "django" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "django", specifier = ">=6.1,<6.2" },
 ]
 
 [[package]]
@@ -325,12 +343,14 @@ source = { editable = "src/examples/notes" }
 dependencies = [
     { name = "angee-base" },
     { name = "angee-graphql" },
+    { name = "angee-tree" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
+    { name = "angee-tree", editable = "src/angee/tree" },
 ]
 
 [[package]]

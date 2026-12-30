@@ -53,7 +53,7 @@ The rules use a small part of [Zed](https://authzed.com/docs/spicedb/concepts/sc
 | | |
 |---|---|
 | Same as in Zed | `definition`, `relation`, `permission`, `+`, `&`, `->`, `nil`, `auth/group#member` |
-| Left out | `-`, `.any()`, `.all()`, caveats, expiry, everyone as `user:*`, and permissions that follow a tree |
+| Left out | `-`, `.any()`, `.all()`, caveats, expiry, and everyone as `user:*`. A permission may only depend on itself down a [tree](docs/rules.md#trees) |
 | Our own | The comment after a relation, which says [where it comes from](docs/rules.md#relations), and `any` for a `GenericForeignKey` |
 
 Whoever knows Zed can read these rules. But SpiceDB ignores comments, and with them our conditions, so the same file could give more access there.
@@ -61,7 +61,7 @@ Whoever knows Zed can read these rules. But SpiceDB ignores comments, and with t
 ## Not there yet
 
 - **Changes aren't checked.** Whoever may view a record can also change and delete it, so this isn't ready for real data. Only `has_perm` answers for `add`, `change` and `delete`, and for `add` only once the record is saved.
-- **Rules** can't yet use a tree, such as folders in folders, or permissions for single fields.
+- **Rules** can't yet have permissions for single fields.
 - **Django's password reset** finds no user, because an anonymous visitor may not view any.
 
 ## Read more

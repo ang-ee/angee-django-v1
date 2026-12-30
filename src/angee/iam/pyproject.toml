@@ -7,5 +7,5 @@ name = "angee-iam"
 version = "4.0.0.dev0"
 description = "Users, roles, and who may do what"
 requires-python = ">=3.14"
-dependencies = ["angee-base", "django>=6.1,<6.2"]
+dependencies = ["angee-base", "angee-tree", "django>=6.1,<6.2"]
 dynamic = ["entry-points"]

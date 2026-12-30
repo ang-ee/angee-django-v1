@@ -3,12 +3,13 @@
 
 definition notes/folder {
     relation created_by: auth/user
+    relation parent: notes/folder
     relation editor: auth/user | auth/group#member
     relation viewer: auth/user | auth/group#member
 
-    permission delete = created_by
-    permission change = created_by + editor
-    permission view = change + viewer
+    permission delete = created_by + parent->delete
+    permission change = created_by + editor + parent->change
+    permission view = change + viewer + parent->view
 }
 
 definition notes/note {

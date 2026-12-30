@@ -7,6 +7,7 @@ A framework for building business applications with Django and GraphQL. Each par
 | [`angee.base`](src/angee/base/README.md) | The models, fields and querysets that every addon builds on |
 | [`angee.graphql`](src/angee/graphql/README.md) | The GraphQL API of every app |
 | [`angee.iam`](src/angee/iam/README.md) | Users, roles, and who may do what |
+| [`angee.tree`](src/angee/tree/README.md) | Records that lie in one another, such as folders in folders |
 | [`angee.provenance`](src/angee/provenance/README.md) | Who did what, and whether it was done already. Only started |
 | `angee.server` | Serves a project over HTTP and WebSockets |
 

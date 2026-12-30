@@ -7,5 +7,5 @@ name = "examples-notes"
 version = "4.0.0.dev0"
 description = "Shared notes in folders, the example addon"
 requires-python = ">=3.14"
-dependencies = ["angee-base", "angee-graphql"]
+dependencies = ["angee-base", "angee-graphql", "angee-tree"]
 dynamic = ["entry-points"]

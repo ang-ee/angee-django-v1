@@ -5,10 +5,11 @@ from django_fsm import transition
 from angee.base.choices import StateChoices, Tone
 from angee.base.fields import MarkdownField, StateField
 from angee.base.models import BaseModel, VersionedMixin
+from angee.tree.models import TreeMixin
 
 
-class Folder(BaseModel):
-    """A place to keep notes together."""
+class Folder(TreeMixin, BaseModel):
+    """A place to keep notes together. It can lie in another folder."""
 
     name = models.CharField(max_length=200)
 

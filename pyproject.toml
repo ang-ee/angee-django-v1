@@ -5,6 +5,7 @@ members = ["src/angee/*", "src/examples/*"]
 angee-base = { workspace = true }
 angee-graphql = { workspace = true }
 angee-server = { workspace = true }
+angee-tree = { workspace = true }
 django-compose = { path = "../django-compose", editable = true }
 django-computedfields = { git = "https://github.com/ang-ee/django-computedfields.git", branch = "master" }
 strawberry-django-hasura = { path = "../strawberry-django-hasura", editable = true }

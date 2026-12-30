@@ -16,9 +16,10 @@ definition notes/note {
 
 import ast
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
+from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
 from django.apps import apps
@@ -27,6 +28,8 @@ from django.contrib.contenttypes.fields import GenericForeignKey, GenericRel
 from django.core.exceptions import FieldDoesNotExist, FieldError, ValidationError
 from django.db.models import ForeignKey, Model, Q
 from django.db.models.constants import LOOKUP_SEP
+
+from angee.tree.models import TreeMixin
 
 DEFINITION = re.compile(r"^definition (\S+) \{\n(.*?)^\}", re.M | re.S)
 RELATION = re.compile(r"relation (\w+): (\S+(?: \| \S+)*)(?: // (.+))?")
@@ -58,6 +61,11 @@ class Relation:
         fields = [rel.field for rel in model._meta.get_fields(include_hidden=True) if isinstance(rel, GenericRel)]
         names = link.ct_field, link.fk_field
         return [field.model for field in fields if (field.content_type_field_name, field.object_id_field_name) == names]
+
+    def is_inherited(self, model: type[Model], asked: ast.expr, permission: str) -> bool:
+        """Say whether a permission comes down a tree, as in `permission view = viewer + parent->view`."""
+        follows_tree = issubclass(model, TreeMixin) and self.path == "parent" and not self.where
+        return follows_tree and self.parents(model) == [model] and ast.dump(asked) == ast.dump(ast.Name(permission))
 
 
 @dataclass(frozen=True)
@@ -186,7 +194,6 @@ def model_of(type: str) -> type[Model] | None:
 
 def validate_policy(policy: Mapping[str, Definition]) -> None:
     """Refuse rules that name something that doesn't exist, or a permission that depends on itself."""
-    checked: set[tuple[str, str]] = set()
     types: dict[type[Model], str] = {}
     for type, definition in policy.items():
         if not (model := model_of(type)):
@@ -198,8 +205,14 @@ def validate_policy(policy: Mapping[str, Definition]) -> None:
                 validate_relation(model, relation)
             except (FieldDoesNotExist, FieldError, ValueError) as error:
                 raise ValidationError(f"{type}, relation {name}: {error}") from None
-        for permission in definition.permissions:
-            validate_permission(policy, type, permission, (), checked)
+        for name, expression in definition.permissions.items():
+            validate_permission(policy, type, name, expression)
+
+    permissions = [(type, name) for type, definition in policy.items() for name in definition.permissions]
+    refuse_loops(
+        {(type, name): {(type, other) for other in included(policy[type], name)} for type, name in permissions}
+    )
+    refuse_loops({(type, name): asked_of_parents(policy, type, name) for type, name in permissions})
 
 
 def validate_relation(model: type[Model], relation: Relation) -> None:
@@ -219,21 +232,9 @@ def validate_relation(model: type[Model], relation: Relation) -> None:
             raise ValueError(f"the field {field.name} has a `to_field`, which rules can't follow")
 
 
-def validate_permission(
-    policy: Mapping[str, Definition],
-    type: str,
-    name: str,
-    seen: tuple[tuple[str, str], ...],
-    checked: set[tuple[str, str]],
-) -> None:
-    if (type, name) in seen:
-        raise ValidationError(f"{type}: {name} depends on itself.")
-    if (type, name) in checked:
-        return
-    definition = policy.get(type)
-    if not definition or name not in definition.permissions:
-        raise ValidationError(f"{type} has no permission or relation {name}.")
-    nodes = list(ast.walk(definition.permissions[name]))
+def validate_permission(policy: Mapping[str, Definition], type: str, name: str, expression: ast.expr) -> None:
+    definition = policy[type]
+    nodes = list(ast.walk(expression))
     followed = {node.value for node in nodes if isinstance(node, ast.Attribute)}
     for node in nodes:
         match node:
@@ -241,17 +242,54 @@ def validate_permission(
                 link = definition.relations.get(relation)
                 if not link or not link.path:
                     raise ValidationError(f"{type}: {relation} is not a link to a record.")
-                parents: Sequence[str] = link.types
-                if link.is_generic and (model := model_of(type)):
-                    # A parent without this permission gives none to its children.
-                    models = link.parents(model)
-                    parents = [t for t in policy if model_of(t) in models and permission in policy[t].permissions]
-                for parent in parents:
-                    validate_permission(policy, parent, permission, (*seen, (type, name)), checked)
+                for parent in parent_types(policy, type, link, permission):
+                    if parent not in policy or permission not in policy[parent].permissions:
+                        raise ValidationError(f"{parent} has no permission or relation {permission}.")
             case ast.Name(other) if other in definition.relations and node not in followed:
                 held = definition.relations[other]
                 if held.path and held.types not in (("auth/user",), ("auth/group#member",)):
                     raise ValidationError(f"{type}: {other} is a record, not a user. Write `{other}->{name}`.")
-            case ast.Name(other) if other not in definition.relations and other != "nil":
-                validate_permission(policy, type, other, (*seen, (type, name)), checked)
-    checked.add((type, name))
+            case ast.Name(other) if other not in definition.relations | definition.permissions and other != "nil":
+                raise ValidationError(f"{type} has no permission or relation {other}.")
+
+
+def parent_types(policy: Mapping[str, Definition], type: str, link: Relation, permission: str) -> list[str]:
+    """Return the types that a link leads to."""
+    model = model_of(type)
+    if not link.is_generic or not model:
+        return list(link.types)
+    models = link.parents(model)  # One without this permission gives none to its children.
+    return [other for other in policy if model_of(other) in models and permission in policy[other].permissions]
+
+
+def included(definition: Definition, name: str) -> set[str]:
+    """Return the other permissions of the same model that a permission names."""
+    names = {node.id for node in ast.walk(definition.permissions[name]) if isinstance(node, ast.Name)}
+    return names & set(definition.permissions)
+
+
+def asked_of_parents(policy: Mapping[str, Definition], type: str, name: str) -> set[tuple[str, str]]:
+    """Return the permissions that `Access.evaluate` needs before this one. It goes the same way."""
+    definition, model = policy[type], model_of(type)
+    needed: set[tuple[str, str]] = set()
+    rest: list[ast.expr] = [ast.Name(name)]
+    while rest and model:
+        expression = rest.pop()
+        for part in definition.expand(expression)[1]:
+            match part:
+                case ast.BinOp(left, ast.BitAnd(), right):
+                    rest += [left, right]
+                case ast.Attribute(ast.Name(relation), permission):
+                    link = definition.relations[relation]
+                    if not link.is_inherited(model, expression, permission):
+                        needed |= {(parent, permission) for parent in parent_types(policy, type, link, permission)}
+    return needed
+
+
+def refuse_loops(graph: Mapping[tuple[str, str], Iterable[tuple[str, str]]]) -> None:
+    """Refuse a permission that needs itself, given as {(type, permission): those it needs}."""
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as error:
+        type, name = error.args[1][0]
+        raise ValidationError(f"{type}: {name} depends on itself.") from None

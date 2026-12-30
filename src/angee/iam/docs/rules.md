@@ -27,6 +27,24 @@ A condition is `field = value` or `field != value`. Separate several with a comm
 
 In Zed the part after `//` is a comment, and SpiceDB ignores it. Here it says where the relation comes from, so a remark goes on a line of its own.
 
+### Trees
+
+If the model has [`TreeMixin`](../../tree/README.md), a permission can come down from the parent:
+
+```
+definition notes/folder {
+    relation created_by: auth/user
+    relation parent: notes/folder
+    relation viewer: auth/user | auth/group#member
+
+    permission view = created_by + viewer + parent->view
+}
+```
+
+Whoever may view a folder may now view every folder below it, at any depth. Moving a folder or sharing one counts from the next query.
+
+The parent must give the same permission, as one part of the sum: `view = … + parent->view`. Two permissions that need each other, `parent->view` inside `&`, and a condition on `parent` are refused, because the permission would depend on itself.
+
 ### A parent of any type
 
 A file can belong to an order, a task or something else, so its parent is a `GenericForeignKey`. Django lets it lead to any model. A rule follows it only to models that declare the link back, with Django's `GenericRelation`:
