@@ -73,7 +73,7 @@ class Access:
         """Return those records for use in a condition. A query that needs them several times writes them once."""
         name = f"{permission}_{model._meta.model_name}"
         records = self.records(model, permission).order_by().values("pk")
-        return SharedSubquery(records, name, key=(self, model, permission))
+        return SharedSubquery(records.query, name, key=(self, model, permission))
 
     def condition(self, model: type[Model], permission: str) -> Q:
         """Return the condition for those records: `EVERY`, `NONE`, or a `Q` for the database to check."""

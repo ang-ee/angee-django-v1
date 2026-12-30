@@ -11,7 +11,7 @@ from functools import partial
 from typing import Any
 
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models import Expression, QuerySet
+from django.db.models import Expression
 from django.db.models.sql import Query
 from django.db.models.sql.compiler import SQLCompiler
 
@@ -37,9 +37,9 @@ class CTEQuery(Query):
 class SharedSubquery(Expression):
     """A subquery that a `CTEQuery` writes in its WITH. Two with the same `key` must be the same."""
 
-    def __init__(self, queryset: QuerySet, name: str, key: Hashable) -> None:
-        super().__init__(output_field=queryset.model._meta.pk)
-        self.query, self.name, self.key = queryset.query, name, key
+    def __init__(self, query: Query, name: str, key: Hashable) -> None:
+        super().__init__(output_field=query.model._meta.pk)
+        self.query, self.name, self.key = query, name, key
         self.query.subquery = True  # In brackets.
 
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> Sql:

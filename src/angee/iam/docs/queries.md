@@ -123,7 +123,7 @@ WHERE notes_note.created_by_id IN (1)                      -- her own notes
    OR notes_note.folder_id IN (SELECT * FROM records0_view_folder)  -- notes in those folders
 ```
 
-`WITH` gives a subquery a name, so that it can be used several times. If tasks and projects in the same query also led to folders, all of them would use `records0_view_folder`, and the folder's rule would still be written only once. `SharedSubquery` in `cte.py` does this.
+`WITH` gives a subquery a name, so that it can be used several times. If tasks and projects in the same query also led to folders, all of them would use `records0_view_folder`, and the folder's rule would still be written only once. `SharedSubquery` in `cte.py` does this. We don't use the django-cte library for it, because there you attach each `WITH` before the query is written. We only find out which ones a query needs while Django writes it. The library may support that one day: see its [issue 154](https://github.com/dimagi/django-cte/issues/154).
 
 ### When Django changes
 
