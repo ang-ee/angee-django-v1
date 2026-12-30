@@ -17,7 +17,7 @@ This page holds what we learned while building it. Add to it when you learn some
 |---|---|---|
 | A question about one record | A method on the model: `user.get_all_permissions()` | A queryset or class method that takes the record: `Role.objects.held_by([user])` |
 | A question about many records | A queryset method, so that it can be combined with filters | A class method |
-| Work on the whole table, such as loading it | A manager, or `management.py` if it runs after `migrate` | A class method |
+| Work on the whole table, such as loading it | A manager, or a function in `management.py` if it runs in a migration or after `migrate` | A class method |
 | What a field does on every save | The field, in `pre_save` | The model |
 | A mistake in a file or setting | A check for `manage.py check`, which runs before `migrate` | An error halfway through `migrate` |
 | Who is asking, for each request or WebSocket | Middleware | Every view or consumer |
