@@ -19,15 +19,15 @@ The filter is worked out when the query runs, not when it is written. A queryset
 
 **A child model** (`inherits=`) needs a rule of its own. If `MarkdownPage` is a child of `Page`, `MarkdownPage.objects` follows only the rule of `MarkdownPage`, also for the fields it has from `Page`. `Page.objects` follows the rule of `Page`.
 
-## `objects` and `unfiltered`
+## `objects` and `unscoped`
 
-`Note.unfiltered` gives every note. Django itself uses it to save, to delete and to check links, because hidden records are still there. Use it for work that must see everything, never to show something to a user. For a whole block of code, use [`sudo`](current-user.md) instead.
+`objects` is scoped to the current user: it leaves out what they may not view. `Note.unscoped` isn't, and gives every note. Django itself uses it to save, to delete and to check links, because hidden records are still there. Use it for work that must see everything, never to show something to a user. For a whole block of code, use [`sudo`](current-user.md) instead.
 
 A manager of your own is filtered too, as long as its queryset extends `BaseQuerySet`.
 
 ## What isn't filtered
 
-- **`note.folder`, when it is loaded only then.** Django reads it with `unfiltered`. Load it in the query with `select_related`, or ask `has_perm`. `prefetch_related("folder")` does the same; write `Prefetch("folder", Folder.objects.all())`. GraphQL already loads links through `objects`.
+- **`note.folder`, when it is loaded only then.** Django reads it with `unscoped`. Load it in the query with `select_related`, or ask `has_perm`. `prefetch_related("folder")` does the same; write `Prefetch("folder", Folder.objects.all())`. GraphQL already loads links through `objects`.
 - **`note.folder_id`.** The id of a hidden folder shows, though nothing else about it does.
 - **Django's own models,** such as `Group`, and others that don't extend `BaseModel`.
 - **Raw SQL.**

@@ -1,4 +1,4 @@
-from angee.base.models.base import BaseModel, BaseQuerySet, UnfilteredManager
+from angee.base.models.base import BaseModel, BaseQuerySet, UnscopedManager
 from angee.base.models.stamped import StampedModel, StampedQuerySet
 from angee.base.models.state import StateMixin
 from angee.base.models.time_stamped import TimeStampedMixin
@@ -12,7 +12,7 @@ __all__ = [
     "StampedQuerySet",
     "StateMixin",
     "TimeStampedMixin",
-    "UnfilteredManager",
+    "UnscopedManager",
     "UserStampedMixin",
     "VersionedMixin",
 ]

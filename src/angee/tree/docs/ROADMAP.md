@@ -41,10 +41,10 @@ The third row decides it for us. Whoever creates folders may view them, so many 
 | Where | What |
 |---|---|
 | The library | `TreeMixin` and `TreeQuerySet` on Django's own `QuerySet`, all of `ancestors.py`, and the checks |
-| `angee.base` | A `TreeMixin` that joins the library's queryset to `BaseQuerySet` and adds `unfiltered`, as `VersionedMixin` does with `ool` |
+| `angee.base` | A `TreeMixin` that joins the library's queryset to `BaseQuerySet` and its manager to `unscoped`, as `VersionedMixin` does with `ool` |
 | `angee.iam` | Nothing new. It imports `TreeMixin` from `angee.base.models` |
 
-Only two things tie the code to Angee now: `BaseQuerySet` and `UnfilteredManager`, both in `models.py`. With Django's own classes in their place, it kept 1,200 random trees right in a project without Angee, on SQLite. The mixin that joins the two hasn't been tried yet.
+Only two things tie the code to Angee now: `BaseQuerySet` and `UnscopedManager`, both in `models.py`. With Django's own classes in their place, it kept 1,200 random trees right in a project without Angee, on SQLite. The mixin that joins the two hasn't been tried yet.
 
 ## Steps
 

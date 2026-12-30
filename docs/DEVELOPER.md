@@ -45,7 +45,7 @@ A queryset lives in the same file as its model.
 
 ## Models and queries
 
-- **Use `unfiltered` only for work that must see every record,** never to show something to a user (a person or an agent).
+- **Use `unscoped` only for work that must see every record,** never to show something to a user (a person or an agent).
 - **Say who the code runs for:** `with user_context(user):`. Use `sudo` around as little as possible. See [The current user](../src/angee/iam/docs/current-user.md).
 - **A field that changes Django's defaults writes them out in `deconstruct()`.** Otherwise the migration gets Django's default instead.
 - **A signal handler gets proxies and child models as `sender` too.** Don't compare only the app or class.

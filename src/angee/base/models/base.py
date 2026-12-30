@@ -82,7 +82,7 @@ class BaseQuerySet[M: BaseModel](StampedQuerySet[M]):
 BaseManager = models.Manager.from_queryset(BaseQuerySet)
 
 
-class UnfilteredManager[M: BaseModel](BaseManager[M]):
+class UnscopedManager[M: BaseModel](BaseManager[M]):
     """Every record, whoever the current user is. Django saves, deletes and checks links with it."""
 
     def get_queryset(self) -> BaseQuerySet[M]:
@@ -127,9 +127,9 @@ class BaseModelMetaclass(ModelBase):
         if "extends" not in kwargs:  # Another addon's field must not change what names a record.
             model._meta.title_field = model._meta.title_field or next((n for n in TITLES if hasattr(model, n)), None)
         model._meta.get_latest_by = model._meta.get_latest_by or "updated_at"
-        # Otherwise Django takes the first manager that a model declares, which could be its own `unfiltered`.
+        # Otherwise Django takes the first manager that a model declares, which could be its own `unscoped`.
         model._meta.default_manager_name = model._meta.default_manager_name or "objects"
-        model._meta.base_manager_name = "unfiltered"  # Not in `Meta`, where a mixin listed first would replace it.
+        model._meta.base_manager_name = "unscoped"  # Not in `Meta`, where a mixin listed first would replace it.
         return model
 
 
@@ -143,7 +143,7 @@ class BaseModel(
     sqid = SqidField()
 
     objects = BaseManager()  # type: ignore[assignment]
-    unfiltered = UnfilteredManager()
+    unscoped = UnscopedManager()
     query_class = Query  # What `objects` starts from. `iam` replaces it, to leave out what someone may not view.
 
     class Meta:

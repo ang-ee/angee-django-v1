@@ -10,8 +10,8 @@ from django.db import models, router, transaction
 def rebuild_ancestors(model: type[models.Model], using: str | None = None) -> None:
     """Work out all `ancestors` again from `parent`.
 
-    Needed when a model that has records becomes a tree, and after a data migration that wrote `parent`: the models
-    in a migration don't do it themselves.
+    `Folder.unscoped.rebuild_ancestors()` calls this. A data migration that wrote `parent` calls it directly, because
+    the models in a migration don't have our managers.
     """
     model = tree_model(model)
     using = using or router.db_for_write(model)

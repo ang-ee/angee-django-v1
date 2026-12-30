@@ -7,8 +7,15 @@ from django.db import models, router, transaction
 from django.db.models import CASCADE, PROTECT, RESTRICT, Count
 from django.db.models.base import ModelBase
 
-from angee.base.models import BaseQuerySet, UnfilteredManager
-from angee.tree.ancestors import add_ancestors, lock_descendants, lock_parents, remove_ancestors, tree_model
+from angee.base.models import BaseQuerySet, UnscopedManager
+from angee.tree.ancestors import (
+    add_ancestors,
+    lock_descendants,
+    lock_parents,
+    rebuild_ancestors,
+    remove_ancestors,
+    tree_model,
+)
 
 
 class TreeQuerySet[M: TreeMixin](BaseQuerySet[M]):
@@ -23,11 +30,20 @@ class TreeQuerySet[M: TreeMixin](BaseQuerySet[M]):
     def bulk_create(self, objs: Iterable[M], *args: Any, **kwargs: Any) -> list[M]:
         """Create records whose parents exist already. So create a whole tree one level at a time, from the top."""
         objs = list(objs)
+        self._for_write = True  # As in Django: `self.db` is then the database that is written to.
         to_python = tree_model(self.model)._meta.pk.to_python
         above = lock_parents(self.model, {to_python(obj.parent_id) for obj in objs}, self.db)
         objs = super().bulk_create(objs, *args, **kwargs)
         add_ancestors(self.model, {obj.pk: above[to_python(obj.parent_id)] for obj in objs}, self.db)
         return objs
+
+
+class TreeManager[M: TreeMixin](UnscopedManager.from_queryset(TreeQuerySet)[M]):
+    """Every record of a tree, whoever the current user is."""
+
+    def rebuild_ancestors(self) -> None:
+        """Work out all `ancestors` again from `parent`, for example when a model with records becomes a tree."""
+        rebuild_ancestors(self.model, self._db)
 
 
 class TreeMixin(models.Model):
@@ -44,7 +60,7 @@ class TreeMixin(models.Model):
     )
 
     objects = TreeQuerySet.as_manager()
-    unfiltered = UnfilteredManager.from_queryset(TreeQuerySet)()
+    unscoped = TreeManager()
 
     class Meta:
         abstract = True

@@ -8,7 +8,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import DEFAULT_DB_ALIAS, models
 from django.db.models import Count, Q
 
-from angee.base.models import BaseModel, BaseQuerySet, UnfilteredManager
+from angee.base.models import BaseModel, BaseQuerySet, UnscopedManager
 
 MANY = 1000  # With more grants of one relation than this, their ids stay in the database.
 
@@ -51,7 +51,7 @@ class Grant(BaseModel):
     group = models.ForeignKey("auth.Group", models.CASCADE, null=True, blank=True, related_name="+")
 
     objects = GrantQuerySet.as_manager()  # type: ignore[assignment]
-    unfiltered = UnfilteredManager.from_queryset(GrantQuerySet)()
+    unscoped = UnscopedManager.from_queryset(GrantQuerySet)()
 
     class Meta:
         constraints = [

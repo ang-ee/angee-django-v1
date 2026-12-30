@@ -74,12 +74,12 @@ class User(BaseModel, auth.AbstractUser):
         held = own | Q(group__in=groups.values()) | Q(roles__in=roles.values())
         permissions = auth.Permission.objects.filter(held).values_list("content_type__app_label", "codename")
         # Not `objects`: if there are many, they become a part of later queries, outside this `sudo`.
-        grants = Grant.unfiltered.filter(Q(user=self) | Q(group__in=groups.values()))
+        grants = Grant.unscoped.filter(Q(user=self) | Q(group__in=groups.values()))
         ContentType.objects.get_for_models(*apps.get_models())  # Django remembers them.
         return Access(
             policy={
                 model: definition
-                for type, definition in Rule.unfiltered.policy().items()
+                for type, definition in Rule.unscoped.policy().items()
                 if (model := zed.model_of(type))
             },
             users=[self.pk],

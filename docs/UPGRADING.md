@@ -40,6 +40,7 @@ class Note(VersionedMixin, BaseModel):
 | `HierarchyMixin`, `HierarchyQuerySet` | [`TreeMixin`](#trees). The queryset comes with it |
 | `StateTransitionsMixin`, `StateTransitions` | Not needed: `BaseModel` and `django-fsm` do it |
 | `AngeeManager`, `AngeeQuerySet` | `BaseQuerySet.as_manager()` |
+| `AngeeUnscopedManager`, `Note.unscoped_objects` | `UnscopedManager`, `Note.unscoped`. Every model has it |
 | `Composable, extends="notes.Note"` | `BaseModel, extends="notes.Note"` |
 | `concrete=True` | The default |
 
@@ -151,7 +152,7 @@ A client can write `@preview` on any mutation, to see what it would do.
 
 - **Public ids change,** because their prefix does. Links and ids saved elsewhere no longer work.
 - **`revision` becomes `version`.** Write `migrations.RenameField` by hand. `makemigrations` would drop the column and add a new one, because the field has another class.
-- **`path` is gone from trees.** Call `rebuild_ancestors(Folder)`, from `angee.tree.ancestors`, after migrating. It fills `ancestors` from `parent`.
+- **`path` is gone from trees.** Run `Folder.unscoped.rebuild_ancestors()` after migrating. It fills `ancestors` from `parent`.
 - **`is_superuser` is no longer a column.** Give those users the role `admin`.
 - **Shares** are in v0's own tables. Create a grant for each.
 

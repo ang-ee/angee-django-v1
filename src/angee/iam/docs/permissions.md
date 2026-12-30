@@ -49,7 +49,7 @@ So `user.has_perm("notes.change_note")`, whether someone may change every note, 
 The filter is part of the query that reads the data. Ann has written some notes, and the notes 3 and 7 are shared with her. When she is the current user, `Note.objects.all()` gives the same notes as this:
 
 ```python
-Note.unfiltered.filter(
+Note.unscoped.filter(
     Q(created_by=ann)
     | Q(pk__in=[3, 7])
     | Q(folder__in=Folder.objects.all())  # the folders Ann may view

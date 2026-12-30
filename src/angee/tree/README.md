@@ -35,7 +35,8 @@ Don't write `Q(folder__ancestors=folder)` in place of `folder__in`. Together wit
 - **`update(parent=…)` is refused,** and so are `bulk_update` and `folder.children.set(…)`, which use it. Move records with `save()`.
 - **`bulk_create()`** needs parents that exist already. Create a whole tree one level at a time, from the top.
 - **Deleting a folder with others in it** is refused, unless they are deleted together. For another choice, declare `parent` in your model with `CASCADE` or `PROTECT`.
-- **After a data migration that writes `parent`,** or when a model with records becomes a tree, call `rebuild_ancestors(Folder)` from `angee.tree.ancestors`. In the migration, give it `apps.get_model("notes", "Folder")`.
+- **When a model with records becomes a tree,** run `Folder.unscoped.rebuild_ancestors()` once.
+- **In a data migration that writes `parent`,** models don't have our managers. Call the function `rebuild_ancestors(apps.get_model("notes", "Folder"))` from `angee.tree.ancestors` instead.
 - **Two users who move folders at once** wait for each other. If each waits for the other, PostgreSQL stops one of them with an `OperationalError`.
 
 ## Permissions

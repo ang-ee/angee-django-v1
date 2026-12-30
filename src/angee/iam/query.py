@@ -56,7 +56,7 @@ class Viewable(Expression):
 
 
 class PermissionQuery(CTEQuery):
-    """The query of every queryset that doesn't come from `Model.unfiltered`."""
+    """The query of every queryset that doesn't come from `Model.unscoped`."""
 
     join_class = PermissionJoin
 
