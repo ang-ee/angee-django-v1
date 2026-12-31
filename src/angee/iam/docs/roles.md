@@ -76,13 +76,13 @@ company.grants.create(role=office, group=back_office)  # accountant and seller i
 
 ### Who may give a role
 
-Sharing a note is giving a role on it. Whoever has the permission `share` on a record gives and takes the roles on it, and sees who has them. The rule of the record says who that is:
+Sharing a note is giving a role on it. Whoever has the permission `share` on a record gives and takes roles on it, and sees who has them. The rule of the record says who that is:
 
 ```
 permission share = delete
 ```
 
-They can give any role that the record has, also one that may do more than they can. It is the same in Google Cloud, so give `share` only to those who may do everything with the record. Without a `share` in the rule, only admins give roles on it. Only they give roles on the system.
+By default, delegation (`add` / `change`) requires non-admins to already hold the permissions of the role they grant, and the role must belong to that record's concrete model. Revocation (`delete`) is governed separately by `iam/grant`'s `delete` permission (`record->share`), because removing a grant cannot escalate access. Admins can grant any role, and only admins give roles on the system unless the `iam/grant` rule says otherwise.
 
 This is itself a rule, the one for `iam/grant`, and you can edit it.
 
@@ -104,7 +104,7 @@ manage.py createsuperuser
 
 This gives the new user the role `iam/system#admin`. There is no separate superuser column: `user.is_superuser` says whether they have that role, directly, through a group, or through a role that implies it. An admin makes another by granting it.
 
-Admins can work even if a rule is damaged. The graph of the rules shows `system->admin` as one way to get each permission.
+If a rule in the database is damaged, only admins can work with the records of that model, until it is saved again. The graph of the rules shows `system->admin` as one way to get each permission.
 
 Whoever may edit rules, or what a role implies, can give themselves any permission. So leave that to admins.
 

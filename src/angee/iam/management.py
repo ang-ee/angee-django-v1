@@ -12,7 +12,7 @@ from django.db import DEFAULT_DB_ALIAS, router, transaction
 
 from angee.base.current_user import sudo
 from angee.iam import zed
-from angee.iam.models import ZedCaveat, ZedDefinition
+from angee.iam.models import Role, ZedCaveat, ZedDefinition
 from angee.iam.policy import Policy
 from angee.iam.validation import refuse_loops
 
@@ -66,4 +66,7 @@ def load_rules(
                 elif row.is_edited and row.content != rule.as_json():
                     stdout.write(f"  {name} was edited here, so it stays as it is. The app's own version differs.\n")
         rules.write(changes, is_edited=False)
-        refuse_loops(rules.policy().implied)
+        policy = rules.policy()
+        # Recreate any rule role that was deleted from the database, even when its rule didn't change.
+        Role.unscoped.using(using).make_for(policy)
+        refuse_loops(policy.implies)

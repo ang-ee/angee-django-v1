@@ -1,42 +1,68 @@
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from copy import deepcopy
 from typing import Any
 
 from django.db import models, router, transaction
 from django.db.models.base import ModelBase
+from django.db.models.fields import NOT_PROVIDED
 from django_compose.models import Composable
 
-from angee.base.current_user import get_signed_in_user, sudo
+from angee.base.current_user import sudo
+from angee.base.fields import VersionField
 from angee.base.models import BaseModel
 from angee.iam import writes
 from angee.iam.models.grant import GrantsField
 from angee.iam.query import PermissionQuery
 
 
-class CheckedModel(models.Model):
-    """Asks the rules whenever a record is written, or a method with `@permission_required` is called."""
+class AccessControlMixin(models.Model):
+    """Applies IAM row filtering and write authorization to a model, and checks `@permission_required` methods."""
 
+    query_class = PermissionQuery  # What `objects` starts from.
     changed_by_method: Collection[str] = ()  # The next `save()` may write these fields.
 
     class Meta:
         abstract = True
 
-    def save(self, *args: Any, **kwargs: Any) -> None:
-        with self.with_hidden_fields():
-            super().save(*args, **kwargs)
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        supplied = (
+            {field.name for _, field in zip(args, self._meta.concrete_fields, strict=False)} | set(kwargs)
+            if kwargs or len(args) != len(self._meta.concrete_fields)
+            else None
+        )
+        super().__init__(*args, **kwargs)
+        # Remember defaults Django filled in for unsupplied fields, so creation checks never guess or re-run callables.
+        if supplied is None:
+            self._defaults_at_init: dict[str, Any] = {}
+            return
+        self._defaults_at_init = {
+            field.name: deepcopy(value) if isinstance(value, (dict, list, set)) else value
+            for field in self._meta.concrete_fields
+            if field.name not in supplied
+            and field.attname not in supplied
+            and field.attname in self.__dict__
+            and (value := self.__dict__[field.attname]) is not NOT_PROVIDED
+        }
 
     @classmethod
     def checked(
         cls, permission: str, records: Iterable[models.Model], using: str, values: dict[str, Any] | None = None
-    ) -> AbstractContextManager[list[Any] | None]:
+    ) -> AbstractContextManager[Any]:
         return writes.checked(cls, permission, records, using, values)
+
+    @classmethod
+    def check_write(cls, authorizer: Any, ids: Collection[Any], action: str) -> None:
+        """Run any model-specific write-authorization check declared on the model."""
+        if hasattr(super(), "check_write"):
+            super().check_write(authorizer, ids, action)  # type: ignore[misc]
 
     @contextmanager
     def checked_call(self, permission: str) -> Iterator[None]:
         using = self._state.db or router.db_for_write(type(self), instance=self)
-        with transaction.atomic(using), self.with_hidden_fields():
-            if user := writes.writer(type(self), using):
-                user.require(permission, [self.pk])
+        with transaction.atomic(using):
+            if authorizer := writes.authorizer_for(type(self), using):
+                authorizer.require(permission, [self.pk])
             before = self.loaded_values()
             with writes.in_method(self):
                 yield
@@ -57,8 +83,17 @@ class CheckedModel(models.Model):
     ) -> None:
         using = using or router.db_for_write(type(self), instance=self)
         fields = None if update_fields is None else set(update_fields)
-        with writes.checked_save(self, using, fields, self.changed_by_method):
-            super().save_base(raw, force_insert, force_update, using, fields)
+        versions = {
+            field.attname: self.__dict__[field.attname]
+            for field in self._meta.concrete_fields
+            if isinstance(field, VersionField) and field.attname in self.__dict__
+        }
+        try:
+            with writes.checked_save(self, using, fields, self.changed_by_method, raw=raw):
+                super().save_base(raw, force_insert, force_update, using, fields)
+        except BaseException:
+            self.__dict__ |= versions
+            raise
         self.changed_by_method = ()
 
     def delete(self, using: str | None = None, keep_parents: bool = False) -> tuple[int, dict[str, int]]:
@@ -67,34 +102,11 @@ class CheckedModel(models.Model):
         with self.checked("delete", rows, using), GrantsField.keep_parents_of.set(self if keep_parents else None):
             return super().delete(using, keep_parents)
 
-    # A field that the user can't see is empty. Saving must not store that, nor calculate with it.
 
-    @contextmanager
-    def with_hidden_fields(self) -> Iterator[None]:
-        user = writes.writer(type(self), self._state.db) if self.pk else None
-        values = user.hidden_values(self) if user else {}
-        values = {name: value for name, value in values.items() if self.__dict__[name] is None}
-        self.__dict__ |= values
-        try:
-            yield
-        finally:
-            self.__dict__ |= {name: None for name, value in values.items() if self.__dict__.get(name) == value}
-
-    def full_clean(self, *args: Any, **kwargs: Any) -> None:
-        with self.with_hidden_fields():
-            super().full_clean(*args, **kwargs)
-
-    def refresh_from_db(self, *args: Any, **kwargs: Any) -> None:
-        super().refresh_from_db(*args, **kwargs)  # Django reads everything here.
-        if get_signed_in_user() and (user := writes.writer(type(self), self._state.db)):
-            self.__dict__ |= dict.fromkeys(user.hidden_values(self))
-
-
-class ProtectedModel(CheckedModel, Composable, extends=BaseModel):
+class ProtectedModel(AccessControlMixin, Composable, extends=BaseModel):
     """Extends every model, so that queries leave out what the current user may not view, and every write is checked."""
 
     grants = GrantsField("iam.Grant")
-    query_class = PermissionQuery  # What `objects` starts from.
 
     class Meta:
         abstract = True

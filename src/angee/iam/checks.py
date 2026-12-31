@@ -8,7 +8,7 @@ from django.db import DatabaseError, router
 
 from angee.base.current_user import sudo
 from angee.iam.management import shipped_policy
-from angee.iam.models import ZedDefinition
+from angee.iam.models import ZedCaveat, ZedDefinition
 from angee.iam.policy import SYSTEM, Policy, model_of
 from angee.iam.validation import useless_permissions, validate_policy
 
@@ -20,11 +20,12 @@ def check_rule_files(app_configs: Sequence[AppConfig] | None, **kwargs: Any) -> 
         validate_policy(policy)
     except ValidationError as error:
         return [Error(message, id="iam.E001") for message in error.messages]
-    hint = "A permission named `change_` or `view_` and a field protects that field."
+    hint = (
+        "A permission named `change_` and a field protects changing that field. "
+        "To hide sensitive fields from some users, put them on a related OneToOneField model with its own `view` rule."
+    )
     return [
-        Warning(
-            f"{name} does nothing. There is no field of that name, and nothing else uses it.", hint=hint, id="iam.W001"
-        )
+        Warning(f"{name} does nothing. It protects no field, and nothing else uses it.", hint=hint, id="iam.W001")
         for name in sorted(useless_permissions(policy))
     ]
 
@@ -44,7 +45,11 @@ def check_database_policy(
         if not router.allow_migrate_model(using, ZedDefinition):
             continue
         try:
-            edited = ZedDefinition.unscoped.db_manager(using).policy(edited_only=True)
+            definitions, caveats = (
+                {row.name: row.parse() for row in model.unscoped.using(using).filter(is_edited=True)}
+                for model in (ZedDefinition, ZedCaveat)
+            )
+            role_links = ZedDefinition.unscoped.db_manager(using).policy().role_links
         except DatabaseError:  # This `migrate` makes the tables, or changes them.
             continue
         except (KeyError, TypeError, AttributeError) as error:
@@ -52,11 +57,11 @@ def check_database_policy(
                 Error(f"An edited rule is damaged: {error!r}. Save it again with `zed.save`.", id="iam.E002")
             )
             continue
-        definitions = {name: rule for name, rule in edited.definitions.items() if name == SYSTEM or model_of(name)}
+        definitions = {name: rule for name, rule in definitions.items() if name == SYSTEM or model_of(name)}
         try:
-            validate_policy(shipped | Policy(definitions, edited.caveats, edited.role_links))
+            validate_policy(shipped | Policy(definitions, caveats, role_links))
         except ValidationError as error:
-            names = ", ".join([*definitions, *edited.caveats])
+            names = ", ".join([*definitions, *caveats])
             hint = f"These were edited in the database: {names}. Correct them with `zed.save`." if names else None
             messages += (Error(message, hint=hint, id="iam.E002") for message in error.messages)
     return messages

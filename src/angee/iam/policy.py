@@ -16,6 +16,7 @@ There are two ways to get `view`: `viewer` alone, or `folder->view` and `publish
 """
 
 import json
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cache, cached_property, reduce
@@ -112,6 +113,14 @@ class Definition:
             raise TypeError("A way that needs nothing would give everyone the permission.")
         return cls(name, relations, permissions)
 
+    @classmethod
+    def closed(cls, name: str) -> Definition:
+        """Return what takes the place of a rule that can't be read. Only admins may do anything."""
+        model = model_of(name)
+        fields = [field.name for field in model._meta.concrete_fields if not field.primary_key] if model else []
+        names = ("view", "add", "change", "delete", *(f"change_{field}" for field in fields))
+        return cls(name, {}, {permission: [] for permission in names}).with_admin()
+
     def as_json(self) -> dict[str, Any]:
         # Lists, because PostgreSQL doesn't keep the order of the keys in an object.
         return {
@@ -163,23 +172,53 @@ class Definition:
                     ways.append(way)
         return included, ways
 
-    def is_about_system(self, part: str) -> bool:
-        """Say whether a part of a permission is a role on the system, such as `system->editor`."""
-        relation = self.relations.get(part.partition("->")[0])
-        return relation is not None and relation.source is Source.SYSTEM
+    def leaf_parts(self, permission: str, seen: frozenset[str] = frozenset()) -> set[str]:
+        """Return every relation or arrow that can contribute to `permission`, including inside `&`."""
+        if permission in seen:
+            return set()
+        seen = seen | {permission}
+        found: set[str] = set()
+        for way in self.permissions.get(permission, ()):
+            way_parts: set[str] = set()
+            for part in way:
+                if part in self.permissions:
+                    if not (nested := self.leaf_parts(part, seen)):
+                        break  # An unsatisfiable (`nil`) operand makes the whole `&` way unreachable.
+                    way_parts |= nested
+                else:
+                    way_parts.add(part)
+            else:
+                found |= way_parts
+        return found
+
+    def is_link(self, part: str) -> bool:
+        """Say whether a part of a permission leads to another record: `folder->view`, but not `system->editor`."""
+        name, arrow, _ = part.partition("->")
+        return bool(arrow) and self.relations[name].source is Source.FIELD
 
     def given_by(self, relation: str) -> set[str]:
-        """Return the permissions that a relation is a way to get, such as `delete` for `owner`.
+        """Return the permissions that a relation gives: `delete` for `created_by`, in the rule for notes.
 
-        One that includes another of them is left out, because whoever has that one has it too. `add` is as well: it is
-        asked about the new record.
+        `created_by` gives `change` and `view` too, but whoever may `delete` has those anyway, so they are left out.
+        So is `add`, which is asked about the new record.
         """
         given = {
             permission
             for permission in self.permissions.keys() - {"add"}
-            if any(part.partition("->")[0] == relation for way in self.expand(permission)[1] for part in way)
+            if any(part.partition("->")[0] == relation for part in self.leaf_parts(permission))
         }
         return {permission for permission in given if given & self.expand(permission)[0] == {permission}}
+
+    def given_by_roles(self, roles: Collection[str]) -> set[str]:
+        """Return the permissions of this model that holding any of `roles` can give."""
+        names = {
+            relation.name
+            for relation in self.relations.values()
+            if relation.source is Source.ROLE and f"{self.name}#{relation.name}" in roles
+        }
+        if not names:
+            return set()
+        return {permission for permission in self.permissions if names & self.leaf_parts(permission)}
 
 
 @dataclass(frozen=True)
@@ -232,23 +271,23 @@ class Policy:
         return {model: definition for model, definition in found if model}
 
     @cached_property
-    def implied(self) -> dict[str, set[str]]:
-        """The roles implied directly by each role, in Role.implies and in Zed."""
-        implied = {role: others.copy() for role, others in self.role_links.items()}
+    def implies(self) -> dict[str, set[str]]:
+        """The roles that each role implies directly, by `Role.implies` or by a rule."""
+        implies = {role: others.copy() for role, others in self.role_links.items()}
         for definition in self.definitions.values():
             for relation in definition.relations.values():
                 for role in relation.implied_by:
-                    implied.setdefault(role, set()).add(f"{definition.name}#{relation.name}")
-        return implied
+                    implies.setdefault(role, set()).add(f"{definition.name}#{relation.name}")
+        return implies
 
-    def roles_for(self, role: str) -> set[str]:
+    def with_implied(self, role: str) -> set[str]:
         """Return this role and all those it implies, at any depth."""
         found: set[str] = set()
         rest = [role]
         while rest:
             if (name := rest.pop()) not in found:
                 found.add(name)
-                rest.extend(self.implied.get(name, ()))
+                rest.extend(self.implies.get(name, ()))
         return found
 
 
@@ -278,9 +317,17 @@ def condition_as_q(condition: list[Any]) -> Q:
             return reduce(and_ if word == "and" else or_, map(condition_as_q, parts))
         case ["==", name, value]:
             return Q(**{name: value})
+        case ["!=", name, None]:
+            return ~Q(**{name: None})
         case ["!=", name, value]:
-            return ~Q(**{name: value})
+            # Django's `~Q(field=value)` matches NULL too; NULL is unknown, so it must not satisfy `!=`.
+            return Q(**{f"{name}__isnull": False}) & ~Q(**{name: value})
     raise ValueError(f"Not a condition: {condition}")
+
+
+def concrete_model(model: type[Model]) -> type[Model]:
+    """Return the concrete model behind a model or proxy."""
+    return model._meta.concrete_model or model
 
 
 @cache
@@ -288,6 +335,6 @@ def model_of(type: str) -> type[Model] | None:
     """Return the model of a type such as `agents/tool_grant`, or None if there is none: its app may be gone."""
     try:
         app, name = type.split("/")
-        return apps.get_model(app, name.replace("_", ""))._meta.concrete_model
+        return concrete_model(apps.get_model(app, name.replace("_", "")))
     except LookupError, ValueError:
         return None

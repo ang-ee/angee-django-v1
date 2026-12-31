@@ -87,7 +87,8 @@ All but `TreeMixin` are in [`angee.base.models`](../src/angee/base/README.md).
 | `lineage: storage/folder // rebac:lineage={…}`, `lineage->viewer` | `parent: storage/folder`, and [`parent->view`](../src/angee/iam/docs/rules.md#trees) in `permission view` |
 | `permissions.extends.zed` | Not possible: a model has one rule. For a parent of any type, use [`relation parent: any`](../src/angee/iam/docs/rules.md#a-parent-of-any-type) |
 | `viewer - banned` | There is no `-`. Say who may, with a [caveat](../src/angee/iam/docs/rules.md#caveats) |
-| `read__remark`, `write__pinned` | [`view_remark`, `change_pinned`](../src/angee/iam/docs/permissions.md#fields) |
+| `read__remark` | A related [`OneToOneField` model](../src/angee/iam/docs/permissions.md#hiding-sensitive-fields) with its own `view` rule |
+| `write__pinned` | [`change_pinned`](../src/angee/iam/docs/permissions.md#restricting-edits-to-a-field) |
 | `note.with_actor(user).has_access("write")` | `user.has_perm("notes.change_note", note)`. Not needed before a write, because [`save()` asks by itself](../src/angee/iam/docs/permissions.md#adding-changing-and-deleting) |
 | The same at the start of a method | [`@permission_required`](../src/angee/iam/docs/permissions.md#methods) |
 | `authenticated` | `everyone: iam/user:*` |

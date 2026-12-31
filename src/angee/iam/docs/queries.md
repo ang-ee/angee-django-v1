@@ -12,7 +12,6 @@ Every queryset of a `BaseModel` leaves out what the [current user](current-user.
 | `folder.notes.all()`, `.prefetch_related("notes")` | The notes they may view |
 | `.aggregate()`, `Exists()`, subqueries, unions | The same |
 | `.update()`, `.delete()` | Reach only the records they may view, and need `change` or `delete` on [each of them](permissions.md#adding-changing-and-deleting) |
-| `.filter(remark="…")`, `.order_by("remark")`, `.values("remark")` | Take the field as empty, where they [can't see it](permissions.md#fields) |
 
 Admins get everything, with no condition added.
 
@@ -26,14 +25,16 @@ The filter is worked out when the query runs, not when it is written. A queryset
 
 A manager of your own is filtered too, as long as its queryset extends `BaseQuerySet`.
 
+On PostgreSQL, `select_for_update()` can't lock a record that a link might not find, and here any link might not. So with `select_related`, lock only the records themselves: `select_for_update(of=("self",))`.
+
 ## What isn't filtered or checked
 
-- **`note.folder`, when it is loaded only then.** Django reads it with `unscoped`. Load it in the query with `select_related`, or ask `has_perm`. `prefetch_related("folder")` does the same; write `Prefetch("folder", Folder.objects.all())`. GraphQL already loads links through `objects`.
+- **`note.folder` or `employee.pay`, when loaded lazily.** Django's forward `ForeignKey` and both sides of `OneToOneField` read through `unscoped` on lazy attribute access. Load them in the query with `select_related`, pass `Prefetch("folder", Folder.objects.all())`, or use Django's `fetch_mode(FETCH_RAISE)` to block accidental lazy loads. GraphQL loads links through `objects` and `select_related`.
 - **`note.folder_id`.** The id of a hidden folder shows, though nothing else about it does.
 - **Models that don't extend `BaseModel`,** such as Django's own `auth.Group`. Use `iam.Group` and `iam.Permission`, which are filtered.
 - **Raw SQL.**
 - **The table behind a many-to-many field,** when you write to it directly, as in `Note.tags.through.objects.create(…)`. Use `note.tags.add(…)`, which is checked.
-- **`@computed` fields.** They store one value for everyone. Use [unscoped inputs](../../base/README.md#stored-computed-fields) for related records.
+- **`@computed` fields.** They store [one value for everyone](../../base/README.md#stored-computed-fields), calculated from all records.
 - **Uniqueness.** A duplicate of a hidden record is refused, which does tell that it exists.
 
 **Removing many-to-many links** touches only what the user may view. `project.members.set([ann])` and `project.members.clear()` keep the members they can't see, without an error.
@@ -83,11 +84,11 @@ definition notes/note {
 
 The rules are in [two tables](rules.md#rules-in-the-database). `load_rules` in `management.py` copies them there from every app's `permissions.zed` at the end of each `migrate`, as Django does with its own permissions. `zed.py` reads the files, with the parser [Lark](https://lark-parser.readthedocs.io). No request needs it: `ZedDefinition.unscoped.policy()` makes the objects in `policy.py` from the tables.
 
-When Ann's request starts, the middleware in `base` makes her the current user. The one in `iam` then calls `access_of(ann)`. Once per request, that reads the rules, her groups, and her roles with all those they include, into an `Access` object.
+When Ann's request starts, the middleware in `base` makes her the current user. The one in `iam` then calls `access_of(ann)`. Once per request, that reads the rules, her groups, and her roles with all those they include, into a `UserAccess` object.
 
 ### 2. The rule becomes a `Q`
 
-`Access.condition(Note, "view")` looks at everything that `view` adds up, and keeps what can apply to Ann:
+`UserAccess.condition(Note, "view")` looks at everything that `view` adds up, and keeps what can apply to Ann:
 
 | In the rule | For Ann |
 |---|---|
@@ -106,7 +107,7 @@ If nothing is left, as for an anonymous visitor, the database isn't asked at all
 
 `Note.objects` uses our own subclass of Django's `Query`, `PermissionQuery`. It has a condition for each table, which looks up the current user when Django writes the SQL:
 
-- **Notes,** the table that the query starts from: in the `WHERE`, by `Viewable`.
+- **Notes,** the table that the query starts from: in the `WHERE`, by `ViewPermissionFilter`.
 - **Folders,** a joined table: in the `ON` of the join, by `PermissionJoin`. So a note whose folder she may not view stays, with `folder = None`.
 
 A manager's `get_queryset` couldn't do this. It filters only the table that a query starts from, and Django joins the others without asking their managers.
@@ -133,12 +134,9 @@ These parts of Django aren't documented, so check this addon with every new vers
 
 | | Used to |
 |---|---|
-| `Query.join_class`, `where` and `alias_map` | Add the conditions |
-| `Query.get_compiler`, `SQLCompiler.compile` and `Col` | Write the `WITH` and mask fields the user can't see |
-| `Query.resolve_ref`, `Col.identity` and `Col.relabeled_clone` | Keep field rules on `OuterRef` and match selected columns in unions |
-| `Query._gen_cols` | Find the fields an expression reads, including references to the outer query |
-| `SQLCompiler.get_default_columns` and `get_select_from_parent` | Select inherited fields separately when parent and child need their own values |
+| `Query.join_class`, `where`, `alias_map`, `build_filter` and `Join` | Add the row conditions and keep rows whose link is hidden |
+| `Query.get_compiler` and `SQLCompiler.as_sql` | Write the `WITH` for shared subqueries |
 | `Model.save_base` | Ask the rule for every way to save one record |
 | `QuerySet(model, query)` and `select_for_update(of=…)` | Ask the rules about stored records, and lock them |
-| `QuerySet._not_support_combined_queries` and `_fields` | Preserve Django's restrictions on bulk writes |
-| `connection.run_on_commit` | Discard access read in a transaction after a commit or rollback, including a savepoint rollback |
+| `QuerySet._not_support_combined_queries`, `_fields`, `Query.clear_where`, `reset_refcounts` and `add_filter` | Check and update only the locked records |
+| `connection.run_on_commit` and `atomic_blocks` | Notice a rollback, also of a savepoint, after a change to access |

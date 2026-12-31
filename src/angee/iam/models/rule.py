@@ -48,38 +48,32 @@ class DefinitionManager(UnscopedManager["ZedDefinition"]):
         self.select_for_update().filter(name=SYSTEM).exists()
 
     @sudo
-    def policy(self, *, edited_only: bool = False) -> Policy:
-        """Read one version of the policy. A damaged rule is reported by check and ignored on requests."""
+    def policy(self) -> Policy:
+        """Return all rules together. One that can't be read gives only admins access."""
 
-        def rule_rows(model: type[ZedRow], kind: str) -> models.QuerySet[Any]:
+        def rows(model: type[models.Model], name: str, content: Any) -> models.QuerySet[Any]:
             rows = model._base_manager.using(self.db).order_by()
-            if edited_only:
-                rows = rows.filter(is_edited=True)
-            return rows.values_list(models.Value(kind), "name", "content")
+            return rows.values_list(models.Value(model.__name__), name, content)
 
-        role_rows = (
-            Role.implies.through._base_manager.using(self.db)
-            .order_by()
-            .values_list(models.Value("role"), "from_role__name", JSONObject(implies="to_role__name"))
-        )
-        # Read the whole graph in one statement so an edit cannot land between its parts.
-        rows = rule_rows(ZedDefinition, "definition").union(rule_rows(ZedCaveat, "caveat"), role_rows, all=True)
+        # One query, so that an edit can't come between the tables.
+        links = rows(Role.implies.through, "from_role__name", JSONObject(implies="to_role__name"))
+        stored = rows(ZedDefinition, "name", "content").union(rows(ZedCaveat, "name", "content"), links, all=True)
         definitions: dict[str, Definition] = {}
         caveats: dict[str, Caveat] = {}
         role_links: dict[str, set[str]] = defaultdict(set)
-        for kind, name, content in rows.order_by("name"):
+        for table, name, content in stored.order_by("name"):
             try:
-                match kind:
-                    case "definition":
+                match table:
+                    case "ZedDefinition":
                         definitions[name] = Definition.from_json(name, content)
-                    case "caveat":
+                    case "ZedCaveat":
                         caveats[name] = Caveat.from_json(name, content)
-                    case "role":
+                    case _:
                         role_links[name].add(content["implies"])
             except KeyError, TypeError, AttributeError:
-                if edited_only:
-                    raise
-                logger.exception("The rule %s is damaged, so it gives nobody access.", name)
+                logger.exception("The rule %s is damaged, so only admins have access.", name)
+                if table == "ZedDefinition":
+                    definitions[name] = Definition.closed(name)
         return Policy(definitions, caveats, role_links)
 
     def write(self, changes: Policy, is_edited: bool) -> None:
@@ -111,4 +105,4 @@ def check_role_links(action: str, pk_set: set[int] | None, using: str, **kwargs:
     if action == "pre_add" and pk_set:
         rules.lock_policy()
     elif action == "post_add" and pk_set:
-        refuse_loops(rules.policy().implied)
+        refuse_loops(rules.policy().implies)

@@ -1,9 +1,6 @@
-"""Leaves out of every query what the current user may not view, also where it joins or counts another table.
+"""Leaves out of every query what the current user may not view, also where it joins or counts another table."""
 
-A field that they may not view is empty, also when the query filters or sorts by it.
-"""
-
-from contextvars import ContextVar
+from collections.abc import Collection
 from functools import cache
 from typing import Any
 
@@ -11,20 +8,15 @@ from django.apps import apps
 from django.core.exceptions import EmptyResultSet, FullResultSet
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import BooleanField, Expression, Model, Q
-from django.db.models.expressions import Col
-from django.db.models.options import Options
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.models.sql.datastructures import BaseTable, Join
 from django.db.models.sql.where import AND, WhereNode
 
-from angee.base import current_user
 from angee.base.models.base import BaseModelMetaclass
-from angee.iam.access import EVERY, access_of
-from angee.iam.cte import CTECompiler, CTEQuery, Sql
+from angee.iam.access import EVERY, UserAccess, current_access, either
+from angee.iam.cte import CTEQuery, Sql
 
 type Table = BaseTable | Join
-
-_in_rule = ContextVar("in_rule", default=False)
 
 
 class PermissionJoin(Join):
@@ -43,15 +35,15 @@ class PermissionJoin(Join):
         if self.is_parent:
             return sql, params
         try:
-            condition, condition_params = compile_rule(compiler, viewable(self))
+            condition, condition_params = compiler.compile(viewable(self))
         except FullResultSet:
             return sql, params
         except EmptyResultSet:
-            condition, condition_params = "1 = 0", []
+            condition, condition_params = "1 = 0", ()
         return f"{sql} AND ({condition})", [*params, *condition_params]
 
 
-class Viewable(Expression):
+class ViewPermissionFilter(Expression):
     """The condition for the main table of a query. Like a join, it looks up the current user when it is written."""
 
     output_field = BooleanField()
@@ -60,134 +52,39 @@ class Viewable(Expression):
         query = compiler.query
         used = (alias for alias in query.alias_map if query.alias_refcount[alias])
         table = query.alias_map[next(used, None) or query.get_initial_alias()]
-        return compile_rule(compiler, viewable(table))
-
-
-class PermissionCompiler(CTECompiler):
-    """Compile the query with hidden fields masked wherever they appear."""
-
-    def compile(self, node: Any) -> Sql:
-        result = super().compile(node)
-        if not isinstance(node, Col) or isinstance(node, PermissionColumn) or node.alias in self.query.external_aliases:
-            return result
-        return mask_column(self, node.target.name, self.query.record_for_column(node), result)
-
-    def get_default_columns(
-        self,
-        select_mask: dict[Any, Any],
-        start_alias: str | None = None,
-        opts: Options | None = None,
-        from_parent: type[Model] | None = None,
-    ) -> list[Col]:
-        # Django normally skips inherited columns when selecting a reverse child from its parent.
-        if from_parent and opts and masks_inherited_columns(from_parent, opts.model):
-            from_parent = None
-        return super().get_default_columns(select_mask, start_alias, opts, from_parent)
-
-    @classmethod
-    def get_select_from_parent(cls, klass_info: dict[str, Any]) -> None:
-        for child in klass_info["related_klass_infos"]:
-            if child["from_parent"] and masks_inherited_columns(klass_info["model"], child["model"]):
-                child["from_parent"] = False  # The child selected its own inherited columns.
-        super().get_select_from_parent(klass_info)
+        return compiler.compile(viewable(table))
 
 
 class PermissionQuery(CTEQuery):
     """The query of every queryset that doesn't come from `Model.unscoped`."""
 
-    compiler_class = PermissionCompiler
     join_class = PermissionJoin
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.where.add(Viewable(), AND)
+        self.where.add(ViewPermissionFilter(), AND)
 
-    def resolve_ref(
-        self, name: str, allow_joins: bool = True, reuse: set[str] | None = None, summarize: bool = False
-    ) -> Any:
-        expression = super().resolve_ref(name, allow_joins, reuse, summarize)
-        # A subquery can compile these references without our join aliases or our compiler.
-        columns = {
-            col: PermissionColumn(col, self.record_for_column(col))
-            for col in self._gen_cols([expression])
-            if not isinstance(col, PermissionColumn) and col.alias not in self.external_aliases
-        }
-        return expression.replace_expressions(columns)
+    def build_filter(self, *args: Any, **kwargs: Any) -> tuple[WhereNode, Collection[str]]:
+        """Return the condition and the joins that it needs.
 
-    def record_for_column(self, column: Col) -> tuple[type[Model], str | None]:
-        """Find the record whose rule covers the column, following inheritance joins back to the child."""
-        model, alias = column.target.model, column.alias
-        while isinstance(join := self.alias_map.get(alias), PermissionJoin) and join.is_parent:
-            model, alias = join.join_field.model, join.parent_alias
-        return model, alias
-
-
-class PermissionColumn(Col):
-    """A reference resolved in a permission query, even if compiled in another query."""
-
-    def __init__(self, column: Col, record: tuple[type[Model], str | None]) -> None:
-        super().__init__(column.alias, column.target, column.output_field)
-        self.column = column
-        self.record = record
-        self.identity = column.identity  # Django matches references to the same selected column.
-        self.possibly_multivalued = column.possibly_multivalued
-
-    def relabeled_clone(self, relabels: dict[str, str]) -> PermissionColumn:
-        if self.alias is None:
-            return self
-        model, alias = self.record
-        col = PermissionColumn(self.column.relabeled_clone(relabels), (model, relabels.get(alias, alias)))
-        col.possibly_multivalued = self.possibly_multivalued
-        return col
-
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> Sql:
-        result = super().as_sql(compiler, connection)
-        return mask_column(compiler, self.target.name, self.record, result)
-
-
-def mask_column(compiler: SQLCompiler, name: str, record: tuple[type[Model], str | None], value: Sql) -> Sql:
-    """Replace a column's value with null where its record's rule hides that field."""
-    if current_user.in_sudo() or _in_rule.get():
-        return value
-    user = current_user.get_current_user()
-    assert user is not None
-    model, alias = record
-    hidden = access_of(user).hidden_fields(model)
-    if name not in hidden:
-        return value
-    try:
-        condition, condition_params = compile_rule(compiler, where(model, hidden[name], alias))
-    except EmptyResultSet:
-        condition, condition_params = "1 = 0", ()
-    sql, params = value
-    return f"CASE WHEN {condition} THEN {sql} END", (*condition_params, *params)
-
-
-def masks_inherited_columns(parent: type[Model], child: type[Model]) -> bool:
-    """Say whether each model must select and mask its own copy of the inherited columns."""
-    if parent is child or not issubclass(child, parent) or current_user.in_sudo():
-        return False
-    user = current_user.get_current_user()
-    assert user is not None
-    access = access_of(user)
-    hidden_fields = access.hidden_fields(parent).keys() | access.hidden_fields(child).keys()
-    # Even equal conditions can match different rows when the child has its own primary key.
-    return any(field.name in hidden_fields for field in parent._meta.concrete_fields)
-
-
-def compile_rule(compiler: SQLCompiler, condition: WhereNode) -> Sql:
-    """Write a condition from the rules, which count also for what the user may not view."""
-    with _in_rule.set(True):
-        return compiler.compile(condition)
+        Django also names the join of `created_by=ann`, which reads only the foreign key, and may then make it an INNER
+        JOIN. That would drop the notes whose author the user can't see. So this names only the joins that are read.
+        """
+        condition, joins = super().build_filter(*args, **kwargs)
+        read = set()
+        for alias in self._gen_col_aliases([condition]):
+            while alias in self.alias_map:
+                read.add(alias)
+                alias = self.alias_map[alias].parent_alias
+        return condition, read.intersection(joins)
 
 
 def viewable(table: Table) -> WhereNode:
     """Return the condition for the rows of a table in a query that the current user may view."""
-    user, model = current_user.get_current_user(), protected_models().get(table.table_name)
-    if current_user.in_sudo() or model is None:
+    model, access = protected_models().get(table.table_name), current_access()
+    if model is None or access.is_admin:
         return WhereNode()
-    assert user is not None  # Only a `sudo` can be without a user.
-    condition = viewable_links(model, user) if model._meta.auto_created else access_of(user).condition(model, "view")
+    condition = viewable_links(model, access) if model._meta.auto_created else access.condition(model, "view")
     return where(model, condition, table.table_alias)
 
 
@@ -199,15 +96,29 @@ def where(model: type[Model], condition: Q, alias: str | None) -> WhereNode:
     return node if alias in (None, table) else node.relabeled_clone({table: alias})
 
 
-def viewable_links(through: type[Model], user: current_user.User) -> Q:
-    """Return the condition for the rows of a many-to-many table: both records must be viewable."""
+def viewable_links(through: type[Model], access: UserAccess) -> Q:
+    """Return the condition for the rows of a many-to-many table: both records must be viewable.
+
+    A record of a child model may be viewable as that, although it isn't as its parent.
+    """
     condition = Q()
     for field in through._meta.fields:
-        if field.related_model and field.related_model._meta.db_table in protected_models():
-            access = access_of(user)
-            if access.condition(field.related_model, "view") != EVERY:
-                condition &= Q(**{f"{field.name}__in": access.subquery(field.related_model, "view")})
+        linked = [
+            Q(**{f"{field.name}__in": access.subquery(model, "view")}) if rule != EVERY else EVERY
+            for model in protected_models().values()
+            if field.related_model and shares_ids(model, field.related_model)
+            for rule in [access.condition(model, "view")]
+        ]
+        if linked:
+            condition &= either(linked)
     return condition
+
+
+def shares_ids(model: type[Model], parent: type[Model]) -> bool:
+    """Say whether a record of `model` is one of `parent` with the same id."""
+    if model._meta.concrete_model is parent._meta.concrete_model:
+        return True
+    return issubclass(model, parent) and model._meta.get_ancestor_link(parent) is model._meta.pk
 
 
 @cache

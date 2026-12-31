@@ -6,7 +6,7 @@ from itertools import chain
 from typing import Any
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import router, transaction
 from lark import Lark, Transformer, UnexpectedInput, v_args
 
 from angee.iam.models import ZedDefinition
@@ -20,9 +20,9 @@ GRAMMAR = r"""
     relation: "relation" NAME ":" allowed ("|" allowed)*
     allowed: ANY | EVERYONE ["with" TYPE] | TYPE ["#" NAME]
     permission: "permission" NAME "=" _expression
-    _expression: either | both
-    both: either ("&" either)+
-    either: _part ("+" _part)*
+    _expression: _part | either | both
+    either: _part ("+" _part)+
+    both: _part ("&" _part)+
     _part: reference | nil | "(" _expression ")"
     reference: NAME ["->" NAME]
     nil: "nil"
@@ -52,7 +52,7 @@ MANY = 100  # `(a + b) & (c + d) & …` doubles with every bracket.
 
 
 @v_args(inline=True)
-class Reader(Transformer):
+class ZedTransformer(Transformer):
     """Makes the objects of `policy` from what the grammar has found."""
 
     TYPE = EVERYONE = ANY = NAME = SIGN = str
@@ -141,23 +141,24 @@ def by_name[T: (Definition, Caveat)](items: Iterable[T]) -> dict[str, T]:
     return found
 
 
-READER = Lark(GRAMMAR, parser="lalr", transformer=Reader())
+PARSER = Lark(GRAMMAR, parser="lalr", transformer=ZedTransformer())
 
 
 def parse(text: str) -> Policy:
     """Return the definitions and caveats in a text."""
     try:
-        policy: Policy = READER.parse(text)  # type: ignore[assignment]
+        policy: Policy = PARSER.parse(text)  # type: ignore[assignment]
     except UnexpectedInput as error:
         rest = "".join(text.splitlines()[error.line - 1 : error.line])[error.column - 1 :]
         raise ValidationError(f"Line {error.line} can't be read from here on: {rest or 'the end'}") from None
     return policy
 
 
-@transaction.atomic
 def save(text: str) -> None:
     """Change the definitions and caveats in a text, all together. Refuse them if they don't fit the other rules."""
-    changes, rules = parse(text), ZedDefinition.unscoped
-    rules.lock_policy()
-    validate_policy(rules.policy() | changes)
-    rules.write(changes, is_edited=True)
+    changes, using = parse(text), router.db_for_write(ZedDefinition)
+    rules = ZedDefinition.unscoped.db_manager(using)
+    with transaction.atomic(using):
+        rules.lock_policy()
+        validate_policy(rules.policy() | changes)
+        rules.write(changes, is_edited=True)

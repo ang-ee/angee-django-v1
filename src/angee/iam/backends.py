@@ -9,6 +9,7 @@ from django.db.models import Model
 from angee.base import current_user
 from angee.iam.access import EVERY, access_of
 from angee.iam.models import User
+from angee.iam.policy import concrete_model
 
 
 class PermissionBackend(ModelBackend):
@@ -22,14 +23,11 @@ class PermissionBackend(ModelBackend):
             model = apps.get_model(app, model_name)
         except LookupError:  # A permission with a name of its own, such as "notes.import".
             return obj is None and perm in access.permissions
-        if not isinstance(obj, (model._meta.concrete_model or model) | None):  # A proxy has the rules of its original.
+        if not isinstance(obj, concrete_model(model) | None):  # A proxy has the rules of its original.
             return False
         if access.condition(model, permission) == EVERY:
             return True
         return obj is not None and access.records(model, permission).filter(pk=obj.pk).exists()
-
-    async def ahas_perm(self, *args: Any, **kwargs: Any) -> bool:
-        return await sync_to_async(self.has_perm)(*args, **kwargs)
 
     def get_all_permissions(self, user: User | AnonymousUser, obj: Model | None = None) -> set[str]:
         """Include whole-model permissions given by the rules."""
@@ -43,7 +41,7 @@ class PermissionBackend(ModelBackend):
         return await sync_to_async(self.get_all_permissions)(*args, **kwargs)
 
     def has_module_perms(self, user: User | AnonymousUser, app_label: str) -> bool:
-        """Check the requested app without evaluating rules for every installed app."""
+        """Check one app without evaluating rules for every installed app."""
         access = access_of(user)
         if access.is_admin or any(name.startswith(f"{app_label}.") for name in access.permissions):
             return True
@@ -51,6 +49,12 @@ class PermissionBackend(ModelBackend):
 
     async def ahas_module_perms(self, *args: Any, **kwargs: Any) -> bool:
         return await sync_to_async(self.has_module_perms)(*args, **kwargs)
+
+    # Which permissions somebody has doesn't depend on who may view permissions and groups.
+    get_user_permissions = current_user.sudo(ModelBackend.get_user_permissions)
+    get_group_permissions = current_user.sudo(ModelBackend.get_group_permissions)
+    aget_user_permissions = current_user.sudo(ModelBackend.aget_user_permissions)
+    aget_group_permissions = current_user.sudo(ModelBackend.aget_group_permissions)
 
     # This finds out who the current user is, so there is none yet.
     def get_user(self, user_id: int) -> User | None:  # type: ignore[override]

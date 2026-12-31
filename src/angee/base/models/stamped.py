@@ -9,7 +9,14 @@ from django.db.models.base import ModelBase
 from angee.base.fields import VersionField
 
 
-class StampedQuerySet[M: StampedModel](models.QuerySet[M]):
+def auto_now_fields(model: type[models.Model]) -> list[models.Field]:
+    """Return the fields that change on every write."""
+    # A version has no `auto_now`, because the API would then refuse the one that a client opened.
+    fields = model._meta.concrete_fields
+    return [field for field in fields if getattr(field, "auto_now", False) or isinstance(field, VersionField)]
+
+
+class StampedQuerySet[M: models.Model](models.QuerySet[M]):
     """Stamp the rows changed by `update()` and `bulk_update()`."""
 
     def update(self, **values: Any) -> int:
@@ -19,7 +26,7 @@ class StampedQuerySet[M: StampedModel](models.QuerySet[M]):
         row = self.model()
         stamps = {
             field.name: F(field.name) + 1 if isinstance(field, VersionField) else field.pre_save(row, add=False)
-            for field in self.model.auto_now_fields()
+            for field in auto_now_fields(self.model)
         }
         return super().update(**stamps | {field.name: value for field, value in fields.items()})
 
@@ -46,13 +53,6 @@ class StampedModel(models.Model):
         abstract = True
         base_manager_name = "objects"  # Related managers, such as `folder.notes`, write through it.
 
-    @classmethod
-    def auto_now_fields(cls) -> list[models.Field]:
-        """Return the fields that change on every write."""
-        # A version has no `auto_now`, because the API would then refuse the one that a client opened.
-        fields = cls._meta.concrete_fields
-        return [field for field in fields if getattr(field, "auto_now", False) or isinstance(field, VersionField)]
-
     def save_base(
         self,
         raw: bool = False,
@@ -63,5 +63,5 @@ class StampedModel(models.Model):
     ) -> None:
         # Not in `save()`: after `only()` or `defer()`, Django chooses `update_fields` there.
         if update_fields is not None:
-            update_fields = {*update_fields, *(field.name for field in self.auto_now_fields())}
+            update_fields = {*update_fields, *(field.name for field in auto_now_fields(type(self)))}
         super().save_base(raw, force_insert, force_update, using, update_fields)

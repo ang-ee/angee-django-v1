@@ -26,14 +26,11 @@ They reach the client in `@resource` on the type, with the name of the resource.
 | `verbose_name` | `@label`, used for columns, forms and filters. Without one, the field's name in words |
 | `help_text` | The description |
 | `TextField`, `DateField`, `BooleanField` and so on | The GraphQL type, which decides the usual editor |
-| `ColorField`, `MarkdownField` | `@widget` |
-| `MoneyField(currency_field="order.currency")` | `@money` |
-| `QuantityField(unit_field="unit")`, `PercentField` | `@unit`, `@percent` |
-| `SecretField` | `@secret` on the input. It is never on the type; a `has_…` field says whether it is set |
-| `create_only=True` | `@create_only` |
+| `MarkdownField` | `@widget` |
 | `ForeignKey` | The linked type, never a bare id. In forms and filters, `@reference` names the type |
 | `ForeignKey("self")` named `parent` | The type's own `parent` field, which makes it a tree. [`TreeMixin`](../../tree/README.md) declares it |
-| `PositionField(scope="project")` | `@position`: the order people drag records into |
+
+**Proposed (not built yet):** `ColorField` (`@widget`), `MoneyField` (`@money`), `QuantityField` (`@unit`), `PercentField` (`@percent`), `SecretField` (`@secret`), `create_only=True` (`@create_only`), and `PositionField` (`@position`).
 
 ## Choices: one state
 

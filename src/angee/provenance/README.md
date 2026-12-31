@@ -2,7 +2,7 @@
 
 Who did what, and whether it was done already.
 
-> **Proposal.** The draft `@idempotent` directive below is absent from the exported schemas. Its key store still needs an access policy for projects with IAM.
+> **Draft.** `@idempotent` is written, but no schema offers it. With `iam`, its keys also need a rule. To finish it:
 >
 > - Let an addon bring its own directives and extensions to a [schema](../graphql/docs/schemas.md). Then this one adds `idempotent` and `IdempotentExtension`, and `graphql` knows nothing about it.
 > - Separate the rule from GraphQL, so that a model, a webhook or a background job can also do something only once.

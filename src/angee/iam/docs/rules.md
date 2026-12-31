@@ -57,7 +57,7 @@ If the field doesn't exist, or leads to another type, the rule is refused. So is
 | `nil` | Nobody but admins, and users who have Django's permission for every record |
 | `self` | The user themselves, in the rule for `iam/user` |
 
-`+` goes before `&`, as in SpiceDB: `a + b & c` is `(a + b) & c`. Write the brackets.
+Write brackets whenever `+` and `&` appear together, such as `(a + b) & c` or `a + (b & c)`. Mixing them without brackets is refused.
 
 One permission doesn't include another by itself. Write `view = change + …` if whoever may change a record may also view it.
 
@@ -119,16 +119,17 @@ definition notes/note {
 
 ### Single fields
 
-A permission named `change_` or `view_` and a field protects that field:
+A permission named `change_` and a field protects changing that field:
 
 ```
 permission change_pinned = folder->change
-permission view_remark = change
 ```
 
-Whoever wrote a note may change its title, but only those who may change the folder can pin it. Fields without a permission of their own follow `change` and `view`, and [fields that give access](permissions.md#fields-that-give-access) need more.
+Whoever wrote a note may change its title, while only those who may change the folder can pin it. Fields without a permission of their own follow `change`, and [fields that give access](permissions.md#fields-that-give-access) need more.
 
-`manage.py check` warns about a name that no field and no method asks for, such as `view_pay` for the field `hourly_cost`. It would protect nothing.
+To hide sensitive fields from some users, put them on a related [`OneToOneField` model](permissions.md#hiding-sensitive-fields) with its own `view` rule. Obsolete `view_<field>` permissions targeting a concrete field are rejected when saving or checking rules.
+
+`manage.py check` also warns about a `change_` name for a field that doesn't exist, or an unused `view_` name that doesn't match a field. It would protect nothing.
 
 ## Caveats
 

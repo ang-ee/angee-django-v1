@@ -78,6 +78,8 @@ The question and the change are one transaction. If the answer is no, `Permissio
 
 - **A many-to-many field** belongs to the record that declares it. Adding a tag to a note, or a note to a tag, needs `change` on the note. A `through` model of your own has a rule of its own.
 - **What Django deletes or empties along with a record,** because of `on_delete`, isn't asked about. Whoever may delete a folder also deletes the notes in it.
+- **A child record on top of a parent that exists,** as in `MarkdownPage(page_ptr=page)`, also needs `change` on that parent.
+- **An `update()` can't change an id.** Only `sudo` and admins may.
 - **`unscoped` also shows hidden records,** but a change to them is checked all the same. Only `sudo` and admins skip the checks.
 
 ### Fields that give access
@@ -93,21 +95,43 @@ If a field has [a permission of its own](#fields), such as `change_folder`, that
 
 ## Fields
 
-All fields follow `view` and `change`, unless the rule has a permission for that field. Its name is `change_` or `view_` and the field:
+### Restricting edits to a field
+
+All fields follow `change`, unless the rule has a `change_<field>` permission for that field:
 
 ```
 permission change_pinned = folder->change
-permission view_remark = change
 ```
 
-| Name | Who doesn't have it |
-|---|---|
-| `change_pinned` | Can't change `pinned`, but still sees it. Whoever has it needs no `change` |
-| `view_remark` | Finds `remark` empty (`None`), and can't guess it by filtering, sorting or counting. They can't change it either |
+Whoever wrote a note may change its title, while only those who may change the folder can pin it. Whoever has `change_pinned` needs no `change` to pin a note. If one field in a `save()` isn't allowed, nothing is saved.
 
-So whoever wrote a note may change its title, but only those who may change the folder can pin it. If one field in a `save()` isn't allowed, nothing is saved. Saving a note whose `remark` you can't see leaves the remark as it is.
+On creation (`add`), someone without `change_<field>` may leave the field untouched so Django fills its default — whether a static `default`, blank/null, a callable default such as `default=dict`, `uuid4`, or `timezone.now` (evaluated once by Django), `db_default`, `auto_now_add`, or a `CurrentUserField` matching the signed-in user. Explicitly supplying the field's static or empty-container default (`dict`/`list`), as forms and GraphQL inputs do, is also allowed; supplying or mutating any other value requires `change_<field>`.
 
-An assignment such as `update(title=F("remark"))` reads the stored remark. It raises `PermissionDenied` if the user can't read that field on every selected record. The same applies to expressions passed to `save()`.
+A many-to-many field works the same way, such as `change_tags`.
+
+### Hiding sensitive fields
+
+Keep sensitive columns (such as compensation, bank account numbers, or internal workflow state) on a separate model linked with a `OneToOneField` (keeping `BaseModel`'s own `id`, without `primary_key=True`), protected by its own `view` rule:
+
+```python
+class EmployeePay(BaseModel):
+    employee = models.OneToOneField("people.Employee", models.CASCADE, related_name="pay")
+    hourly_cost = models.DecimalField(max_digits=10, decimal_places=2)
+```
+
+```
+definition people/employee_pay {
+    relation employee: people/employee
+
+    permission view = employee->change
+    permission change = employee->change
+}
+```
+
+How `employee.pay` behaves follows the [same query contract](queries.md#what-isnt-filtered-or-checked) as every other relation:
+
+- **Scoped:** GraphQL queries, filters and mutations (which declare `pay: EmployeePay | None` and load via `select_related`), `EmployeePay.objects`, `Employee.objects.select_related("pay")` (raises `ObjectDoesNotExist` when hidden), `Prefetch("pay", EmployeePay.objects.all())`, and `filter`/`order_by`/`aggregate` through `pay`.
+- **Not scoped:** lazy `employee.pay` on an instance loaded without `select_related("pay")`, and plain `prefetch_related("pay")` — Django reads both through `unscoped`. Use `select_related("pay")` or Django's `fetch_mode(FETCH_RAISE)` in Python code that handles untrusted access.
 
 ## Methods
 

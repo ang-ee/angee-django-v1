@@ -1,21 +1,22 @@
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextvars import ContextVar
 from typing import Any, ClassVar
 
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DEFAULT_DB_ALIAS, models
-from django.db.models import Q
+from django.db.models import Count, Q
 
 from angee.base.models import BaseModel, BaseQuerySet, UnscopedManager
-from angee.iam.access import Ids
+from angee.iam.access import EVERY, NO_RULE, Ids
 from angee.iam.models.rule import ZedDefinition
-from angee.iam.policy import model_of
+from angee.iam.policy import SYSTEM, model_of
+from angee.iam.writes import WriteAuthorizer
 
-MANY = 100  # Beyond this, keep the ids in the database instead of repeating them in every query.
+MANY = 100  # Beyond this for one role on one model, keep the ids in the database instead of repeating them.
 
 
 class GrantsField(GenericRelation):
@@ -43,16 +44,26 @@ class GrantQuerySet(BaseQuerySet["Grant"]):
         """
         grants = self.order_by()
         rows = list(grants.values_list("content_type", "role__name", "object_id")[: MANY + 1])
-        if len(rows) > MANY:
-            roles = grants.values_list("content_type", "role__name", "role_id").distinct()
-            return {
-                (kind, role): [grants.filter(content_type=kind, role_id=role_id).values("object_id")]
-                for kind, role, role_id in roles
-            }
-        ids = defaultdict(set)
-        for kind, role, pk in rows:
-            ids[kind, role].add(pk)
-        return {place: [records] for place, records in ids.items()}
+        if len(rows) <= MANY:
+            ids: dict[tuple[int | None, str], set[Any]] = defaultdict(set)
+            for kind, role, pk in rows:
+                ids[kind, role].add(pk)
+            return {place: [records] for place, records in ids.items()}
+
+        result: dict[tuple[int | None, str], list[Ids]] = {}
+        few = Q()
+        counts = grants.values_list("content_type", "role__name", "role_id").annotate(Count("pk"))
+        for kind, role, role_id, count in counts:
+            if kind is not None and count > MANY:
+                result[kind, role] = [grants.filter(content_type=kind, role_id=role_id).values("object_id")]
+            else:
+                few |= Q(content_type=kind, role_id=role_id)
+        if few:
+            ids = defaultdict(set)
+            for kind, role, pk in grants.filter(few).values_list("content_type", "role__name", "object_id"):
+                ids[kind, role].add(pk)
+            result |= {place: [records] for place, records in ids.items()}
+        return result
 
 
 class Grant(BaseModel):
@@ -89,16 +100,70 @@ class Grant(BaseModel):
         return f"{self.user or self.group}: {self.role}"
 
     def clean(self) -> None:
-        """Refuse a role on a record of another model, where it would do nothing."""
+        """Refuse a role on a record when it doesn't belong to that concrete model."""
         super().clean()
-        if not self.content_type:
+        if self.content_type:
+            # Every rule role implied by this role must belong to this record's concrete model.
+            roles = ZedDefinition.unscoped.db_manager(self._state.db).policy().with_implied(self.role.name)
+            prefixes = {name.partition("#")[0] for name in roles if "#" in name}
+            target = self.content_type.model_class()
+            if (
+                not target
+                or target._meta.proxy
+                or not prefixes
+                or SYSTEM in prefixes
+                or any(model_of(prefix) is not target for prefix in prefixes)
+            ):
+                raise ValidationError({"role": "This role is for records of another model."})
+
+    @classmethod
+    def check_write(cls, authorizer: WriteAuthorizer, ids: Collection[Any], action: str) -> None:
+        """Enforce non-escalation on delegation (`add` / `change`), batched by model.
+
+        Revocation (`delete`) is governed separately by `iam/grant`'s `delete` permission (`record->share`).
+        """
+        if not ids or action == "delete":
             return
-        # A role that an admin made is for the records of the roles it implies.
-        role = self.role.name
-        roles = {role}
-        if "#" not in role:
-            policy = ZedDefinition.unscoped.db_manager(self._state.db).policy()
-            roles = policy.roles_for(role)
-        models = {model_of(name.partition("#")[0]) for name in roles if "#" in name}
-        if self.content_type.model_class() not in models:
-            raise ValidationError({"role": "This role is for records of another model."})
+        rows = cls._base_manager.using(authorizer.using).filter(pk__in=ids).order_by()
+        grants = list(rows.values_list("role__name", "content_type_id", "object_id"))
+        needed_by_model: dict[type[models.Model], dict[Any, set[str]]] = defaultdict(lambda: defaultdict(set))
+        for role_name, content_type_id, object_id in grants:
+            rule_roles = {name for name in authorizer.access.policy.with_implied(role_name) if "#" in name}
+            if content_type_id is None:
+                cls._check_system_delegation(authorizer, rule_roles)
+                continue
+            target = ContentType.objects.db_manager(authorizer.using).get_for_id(content_type_id).model_class()
+            if not target or target._meta.proxy:
+                raise PermissionDenied("You may not grant a role on this record.")
+            if not rule_roles:
+                raise PermissionDenied("This role is not for records of this model.")
+            definition = authorizer.access.policy.by_model.get(target, NO_RULE)
+            for role in rule_roles:
+                prefix, _, _ = role.partition("#")
+                if prefix == SYSTEM or model_of(prefix) is not target:
+                    raise PermissionDenied("This role is not for records of this model.")
+                if not authorizer.access.holds_role(target, object_id, role):
+                    needed_by_model[target][object_id] |= definition.given_by_roles({role})
+
+        for target, by_id in needed_by_model.items():
+            permissions = set().union(*by_id.values())
+            if not permissions:
+                continue
+            questions = {perm: authorizer.access.condition(target, perm) for perm in permissions}
+            found = WriteAuthorizer(authorizer.access, target, authorizer.using).read(list(by_id), **questions)
+            if not all(found.get(pk, {}).get(perm) for pk, needed in by_id.items() for perm in needed):
+                raise PermissionDenied("You may only grant roles whose permissions you already hold.")
+
+    @classmethod
+    def _check_system_delegation(cls, authorizer: WriteAuthorizer, rule_roles: set[str]) -> None:
+        if not rule_roles:
+            raise PermissionDenied("You may only grant roles whose permissions you already hold.")
+        for role in rule_roles:
+            if (None, role) in authorizer.access.roles:
+                continue
+            prefix, _, _ = role.partition("#")
+            target = None if prefix == SYSTEM else model_of(prefix)
+            definition = authorizer.access.policy.by_model.get(target) if target else None
+            needed = definition.given_by_roles({role}) if definition else set()
+            if not target or not needed or any(authorizer.access.condition(target, perm) != EVERY for perm in needed):
+                raise PermissionDenied("You may only grant roles whose permissions you already hold.")

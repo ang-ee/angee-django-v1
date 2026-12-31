@@ -11,12 +11,16 @@ from typing import Any
 from django.apps import apps
 from django.contrib.auth import get_permission_codename
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection
+from django.db import DEFAULT_DB_ALIAS, connections
+from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Model, Q, QuerySet
+from django.db.models.signals import m2m_changed, post_delete, post_save
+from django.dispatch import receiver
 
 from angee.base import current_user
+from angee.base.signals import rows_written
 from angee.iam.cte import CTEQuery, SharedSubquery
-from angee.iam.policy import ADMIN, ANY, SELF, SYSTEM, Definition, Policy, Relation, Source
+from angee.iam.policy import ADMIN, ANY, SELF, SYSTEM, Definition, Policy, Relation, Source, concrete_model
 
 logger = logging.getLogger(__name__)
 
@@ -31,57 +35,114 @@ def permission_name(model: type[Model], action: str) -> str:
     return f"{model._meta.app_label}.{get_permission_codename(action, model._meta)}"
 
 
-def access_of(user: current_user.User) -> Access:
+def current_access() -> UserAccess:
+    """Return what the current code may do: what its user may, or everything inside `sudo`."""
+    user = current_user.get_current_user()
+    if current_user.in_sudo():
+        return ADMIN_ACCESS
+    assert user is not None  # Only a `sudo` can be without a user.
+    return access_of(user)
+
+
+def access_of(user: current_user.User) -> UserAccess:
     """Return what the user may do, read once per block of `user_context`: a request, or an operation on a WebSocket."""
     if not user.is_active:  # An anonymous visitor isn't either.
-        return NOBODY
-    cache = current_user.cache().setdefault(Access, {})
-    access: Access | None
+        return NO_ACCESS
+    cache = current_user.cache().setdefault(UserAccess, {})
+    access: UserAccess | None
     access, hooks = cache.get(user.pk, (None, None))
-    # Access read inside atomic() can include uncommitted grants. Django replaces this list
-    # on commit and rollback, including a rollback to a savepoint.
-    if access is None or hooks is not None and hooks is not connection.run_on_commit:
+    # A rollback may undo a change to access. Django then replaces its list of `on_commit` hooks, which tells us.
+    if access is None or hooks is not None and any(conn.run_on_commit is not saved for conn, saved in hooks):
         access = user.read_access()  # type: ignore[attr-defined]  # `iam.User` has it.
-        cache[user.pk] = access, connection.run_on_commit if connection.in_atomic_block else None
+        changed = [
+            (conn, conn.run_on_commit)
+            for conn in connections.all(initialized_only=True)
+            if changed_in_this_transaction(conn)
+        ]
+        cache[user.pk] = access, changed or None
     return access
 
 
-def forget_access(**kwargs: Any) -> None:
-    """An access change applies to the next query, even before the transaction commits."""
-    current_user.forget(Access)
+@receiver([post_save, post_delete, m2m_changed, rows_written])
+def forget_access(sender: type[Model], using: str = DEFAULT_DB_ALIAS, **kwargs: Any) -> None:
+    """Read the access again at the next query, after a change to users, groups, roles, rules or grants."""
+    models = concrete_model(sender), *sender._meta.all_parents  # The sender may be a proxy or a child.
+    if any(model._meta.app_label in ("auth", "iam") for model in models):
+        current_user.forget(UserAccess)
+        conn = connections[using]
+        conn.access_changed_in = conn.atomic_blocks[:1]  # type: ignore[attr-defined]
+
+
+def changed_in_this_transaction(conn: BaseDatabaseWrapper) -> bool:
+    """Say whether access changed since the outermost `atomic` began, which stands for the transaction."""
+    return conn.in_atomic_block and conn.atomic_blocks[:1] == getattr(conn, "access_changed_in", None)
 
 
 @dataclass(eq=False)
-class Access:
+class UserAccess:
     """What one user holds, and what that allows. It reads nothing itself: `User.read_access` does."""
 
     policy: Policy = field(default_factory=Policy)
-    users: list[int] = field(default_factory=list)  # The id of the user, in a list because `NOBODY` has none.
+    users: list[int] = field(default_factory=list)  # The id of the user, in a list because `NO_ACCESS` has none.
     groups: set[str] = field(default_factory=set)
     permissions: set[str] = field(default_factory=set)  # Django's own, such as "notes.view_note", for every record.
-    # Where they have which role, as {(content type, role): ids}. Without a content type, it is on the whole system.
+    # Expanded roles, as {(content type, role): ids}. Without a content type, the role is on the whole system.
     roles: dict[tuple[int | None, str], list[Ids]] = field(default_factory=dict)
     conditions: dict[tuple[type[Model], str], Q] = field(default_factory=dict, init=False)
-    hidden: dict[type[Model], dict[str, Q]] = field(default_factory=dict, init=False)
-
-    def __post_init__(self) -> None:
-        """Add the roles that theirs imply, on the same records."""
-        given, self.roles = self.roles, defaultdict(list)
-        for (type, role), records in given.items():
-            for name in self.policy.roles_for(role):
-                self.roles[type, name] += records
 
     @property
     def is_admin(self) -> bool:
         return (None, ADMIN) in self.roles
 
+    def holds_role(self, model: type[Model], pk: Any, role: str) -> bool:
+        """Say whether the user already holds `role` on this record, or everywhere."""
+        if (None, role) in self.roles:
+            return True
+        kind = ContentType.objects.get_for_model(concrete_model(model)).pk
+        for ids in self.roles.get((kind, role), ()):
+            if isinstance(ids, QuerySet):
+                if ids.filter(object_id=pk).exists():
+                    return True
+            elif pk in ids:
+                return True
+        return False
+
+    def before_writing(self, model: type[Model]) -> UserAccess:
+        """Return the access to ask while records of `model` are written.
+
+        Whoever has many grants has the ids of their records as a query. A new grant would be in it, and so allow
+        itself. So read each matching query once before the write.
+        """
+        target = concrete_model(model)
+        queries = {
+            id(ids): ids
+            for records in self.roles.values()
+            for ids in records
+            if isinstance(ids, QuerySet) and concrete_model(ids.model) is target
+        }
+        if not queries:
+            return self
+        snapshots = {key: set(qs.values_list("object_id", flat=True)) for key, qs in queries.items()}
+        roles: dict[tuple[int | None, str], list[Ids]] = {
+            place: [snapshots.get(id(ids), ids) for ids in records] for place, records in self.roles.items()
+        }
+        return UserAccess(
+            policy=self.policy,
+            users=self.users,
+            groups=self.groups,
+            permissions=self.permissions,
+            roles=roles,
+        )
+
     def rule_permissions(self, app_label: str | None = None) -> Iterator[str]:
-        """Yield the permissions the rules give on every record of a model."""
-        for model in apps.get_models():
-            if app_label is not None and model._meta.app_label != app_label:
-                continue
+        """Yield the permissions the rules give on every record of a model, or of one app."""
+        try:
+            models = apps.get_app_config(app_label).get_models() if app_label is not None else apps.get_models()
+        except LookupError:
+            return
+        for model in models:
             # A proxy can be asked under either name, e.g. auth.view_group and iam.view_group.
-            rule = self.policy.by_model.get(model._meta.concrete_model, NO_RULE)
+            rule = self.policy.by_model.get(concrete_model(model), NO_RULE)
             for name in rule.permissions:
                 if self.condition(model, name) == EVERY:
                     yield permission_name(model, name)
@@ -92,13 +153,14 @@ class Access:
 
     def subquery(self, model: type[Model], permission: str) -> SharedSubquery:
         """Return those records for use in a condition. A query that needs them several times writes them once."""
+        model = concrete_model(model)
         name = f"{permission}_{model._meta.model_name}"
         records = self.records(model, permission).order_by().values("pk")
         return SharedSubquery(records.query, name, key=(self, model, permission))
 
     def condition(self, model: type[Model], permission: str) -> Q:
         """Return the condition for those records: `EVERY`, `NONE`, or a `Q` for the database to check."""
-        model = model._meta.concrete_model or model  # A proxy has the rules of its original.
+        model = concrete_model(model)  # A proxy has the rules of its original.
         key = model, permission
         if self.is_admin:  # `system->admin` is one way to get every permission.
             return EVERY
@@ -111,16 +173,6 @@ class Access:
                 self.conditions[key] = NONE
         return self.conditions[key]
 
-    def hidden_fields(self, model: type[Model]) -> dict[str, Q]:
-        """Return the fields that they can't see in every record, each with the condition for where they can."""
-        model = model._meta.concrete_model or model
-        if model not in self.hidden:
-            rule = self.policy.by_model.get(model, NO_RULE)
-            names = [field.name for field in model._meta.concrete_fields if f"view_{field.name}" in rule.permissions]
-            conditions = {name: self.condition(model, f"view_{name}") for name in names}
-            self.hidden[model] = {name: q for name, q in conditions.items() if q != EVERY}
-        return self.hidden[model]
-
     def evaluate(self, model: type[Model], permission: str) -> Q:
         """Return the condition for a permission, such as `view = change + viewer + folder->view`."""
         definition = self.policy.by_model.get(model, NO_RULE)
@@ -132,7 +184,7 @@ class Access:
         links: dict[tuple[str, tuple[str, ...]], set[str]] = defaultdict(set)
         inherits = False
         for way in ways:
-            match [part for part in way if "->" in part and not definition.is_about_system(part)]:
+            match [part for part in way if definition.is_link(part)]:
                 case [link]:
                     name, _, wanted = link.partition("->")
                     links[name, tuple(part for part in way if part != link)].add(wanted)
@@ -234,4 +286,5 @@ def without_joins(model: type[Model], condition: Q) -> Q:
     return Q(pk__in=rows.values("pk")) if tables > 1 else condition
 
 
-NOBODY = Access()
+NO_ACCESS = UserAccess()
+ADMIN_ACCESS = UserAccess(roles={(None, ADMIN): []})
