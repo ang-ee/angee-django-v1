@@ -20,11 +20,12 @@ def check_rule_files(app_configs: Sequence[AppConfig] | None, **kwargs: Any) -> 
         validate_policy(policy)
     except ValidationError as error:
         return [Error(message, id="iam.E001") for message in error.messages]
-    hint = "A permission named `change_` or `view_` and a field protects that field."
+    hint = (
+        "A permission named `change_` or `view_` and a field protects that field. "
+        "For a many-to-many field there is only `change_`: who sees a link depends on the rule of the linked model."
+    )
     return [
-        Warning(
-            f"{name} does nothing. There is no field of that name, and nothing else uses it.", hint=hint, id="iam.W001"
-        )
+        Warning(f"{name} does nothing. It protects no field, and nothing else uses it.", hint=hint, id="iam.W001")
         for name in sorted(useless_permissions(policy))
     ]
 

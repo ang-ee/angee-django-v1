@@ -5,12 +5,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from computedfields.signals import resolver_update
 from django.apps import apps
 from django.db import connection, router, transaction
+from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Model
 from django.db.models.signals import m2m_changed, post_delete, post_save
 from django.dispatch import receiver
@@ -82,31 +84,42 @@ def written_tables(model: type[Model]) -> set[str]:
     return {related._meta.db_table for related in (options.concrete_model, *options.all_parents, *throughs)}
 
 
-@dataclass
-class ReportChanges:
-    """Tables written under the same savepoints on one database connection."""
+@dataclass(eq=False)
+class Report:
+    """The tables of one write, to report when its transaction commits.
+
+    Only Django's list of `on_commit` hooks holds on to it. So after a rollback, it is gone from `waiting` too.
+    """
 
     tables: set[str]
+    waiting: WeakKeyDictionary[Report, None]
 
     def __call__(self) -> None:
+        """Send one message for this write and all later ones. The first one of a transaction reports them all."""
+        reports = list(self.waiting)
+        if self not in reports:
+            return
+        tables: set[str] = set()
+        for report in reports[reports.index(self) :]:
+            del self.waiting[report]
+            tables |= report.tables
         if (mutation := mutation_tables.get()) is not None:
-            mutation.update(self.tables)
-        async_to_sync(get_channel_layer().group_send)("written", {"type": "written", "tables": list(self.tables)})
+            mutation |= tables
+        async_to_sync(get_channel_layer().group_send)("written", {"type": "written", "tables": list(tables)})
+
+
+# For each database connection, the reports of the writes that aren't committed yet, in order.
+unreported: WeakKeyDictionary[BaseDatabaseWrapper, WeakKeyDictionary[Report, None]] = WeakKeyDictionary()
 
 
 @receiver([post_save, post_delete, m2m_changed, rows_written])
 def on_write(sender: type[Model], using: str, action: str | None = None, **kwargs: Any) -> None:
     if action and (action.startswith("pre_") or kwargs.get("pk_set") == set()):
         return
-    database = transaction.get_connection(using)
-    tables = written_tables(sender)
-    if database.run_on_commit:
-        # Batch consecutive signals (e.g. a bulk delete) only if they roll back together.
-        savepoints, callback, _ = database.run_on_commit[-1]
-        if isinstance(callback, ReportChanges) and savepoints == set(database.savepoint_ids):
-            callback.tables.update(tables)
-            return
-    transaction.on_commit(ReportChanges(tables.copy()), using=using, robust=True)
+    waiting = unreported.setdefault(transaction.get_connection(using), WeakKeyDictionary())
+    report = Report(written_tables(sender), waiting)
+    waiting[report] = None
+    transaction.on_commit(report, using=using, robust=True)
 
 
 @receiver(resolver_update)

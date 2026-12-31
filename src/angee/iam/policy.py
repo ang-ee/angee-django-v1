@@ -112,6 +112,20 @@ class Definition:
             raise TypeError("A way that needs nothing would give everyone the permission.")
         return cls(name, relations, permissions)
 
+    @classmethod
+    def closed(cls, name: str) -> Definition:
+        """Return what takes the place of a rule that can't be read. Only admins may do anything, or see any field."""
+        model = model_of(name)
+        fields = [field.name for field in model._meta.concrete_fields if not field.primary_key] if model else []
+        names = (
+            "view",
+            "add",
+            "change",
+            "delete",
+            *(f"{verb}_{field}" for verb in ("view", "change") for field in fields),
+        )
+        return cls(name, {}, {permission: [] for permission in names}).with_admin()
+
     def as_json(self) -> dict[str, Any]:
         # Lists, because PostgreSQL doesn't keep the order of the keys in an object.
         return {

@@ -36,7 +36,7 @@ with user_context(get_current_user()):
     notes = list(Note.objects.all())
 ```
 
-Whether the account is still active is checked once a minute on an open GraphQL WebSocket. A consumer of your own has to do this itself. After you disable an account, a page that is already open can go on reading for up to a minute. Signing out closes it at once.
+A disabled account gets nothing more from its next query on. Its open GraphQL WebSocket closes within a minute, and after signing out at once. A consumer of your own has to close itself.
 
 ## Code without a request
 

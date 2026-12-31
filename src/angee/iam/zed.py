@@ -6,7 +6,7 @@ from itertools import chain
 from typing import Any
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import router, transaction
 from lark import Lark, Transformer, UnexpectedInput, v_args
 
 from angee.iam.models import ZedDefinition
@@ -154,10 +154,11 @@ def parse(text: str) -> Policy:
     return policy
 
 
-@transaction.atomic
 def save(text: str) -> None:
     """Change the definitions and caveats in a text, all together. Refuse them if they don't fit the other rules."""
-    changes, rules = parse(text), ZedDefinition.unscoped
-    rules.lock_policy()
-    validate_policy(rules.policy() | changes)
-    rules.write(changes, is_edited=True)
+    changes, using = parse(text), router.db_for_write(ZedDefinition)
+    rules = ZedDefinition.unscoped.db_manager(using)
+    with transaction.atomic(using):
+        rules.lock_policy()
+        validate_policy(rules.policy() | changes)
+        rules.write(changes, is_edited=True)

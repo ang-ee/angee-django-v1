@@ -5,7 +5,7 @@ on the record, with `F()`, or by the database itself.
 """
 
 from collections.abc import Callable, Collection, Iterable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import reduce
 from operator import and_
@@ -15,7 +15,7 @@ from computedfields.resolver import active_resolver
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core.exceptions import PermissionDenied
 from django.db import router, transaction
-from django.db.models import BooleanField, ExpressionWrapper, Field, Model, Q, QuerySet
+from django.db.models import BooleanField, ExpressionWrapper, Model, Q, QuerySet
 from django.db.models.sql import Query
 
 from angee.base import current_user
@@ -114,21 +114,38 @@ class Writer:
         raise PermissionDenied(f"You may not {permission.replace('_', ' ')} this {options.verbose_name}.")
 
     def readable_inputs(self, names: set[str], values: dict[str, Any] | None, query: Query | None) -> Q:
-        """An assignment like title=F("body") reads the stored value, so it needs permission to see it."""
+        """An assignment like title=F("body") reads the stored value, so it needs permission to see it.
+
+        In an `update()`, so does an assignment to a hidden field. That one with the stored value isn't a change, so
+        it would tell a right guess from a wrong one.
+        """
         hidden = self.access.hidden_fields(self.model)
         if not hidden or not values:
             return EVERY
+        guessed = names & hidden.keys() if query is not None else set()
         inputs = (
             values[name] if name in values else values.get(self.model._meta.get_field(name).attname) for name in names
         )
         expressions = [value for value in inputs if hasattr(value, "resolve_expression")]
-        if not expressions:
-            return EVERY
         # Resolve against a copy for aliases and OuterRef. Django still compiles the original assignments.
         source = query.clone() if query is not None else Query(self.model)
         resolved = (value.resolve_expression(source, for_save=True) for value in expressions)
         fields = {col.target.name for col in source._gen_cols(resolved, include_external=True)}
-        return reduce(and_, (hidden[name] for name in fields & hidden.keys()), EVERY)
+        return reduce(and_, (hidden[name] for name in guessed | fields & hidden.keys()), EVERY)
+
+    def saving_parents(self, record: Model) -> Iterator[AbstractContextManager[None]]:
+        """Yield the checks for parents that a new child takes over, as in `Doc(page_ptr=page)` with a stored page.
+
+        Otherwise the child's rule decides about the parent's fields. But it can't give away somebody else's page.
+        """
+        parents = self.model._meta.all_parents
+        if not parents or self.read([] if record.pk is None else [record.pk]):
+            return
+        for parent in parents:
+            above = Writer(self.access, parent, self.using)
+            id = parent._meta.pk.value_from_object(record)
+            if id is not None and above.read([id]):
+                yield above.saving(lambda id=id: [id], values=record.__dict__)
 
     @contextmanager
     def saving(
@@ -173,11 +190,12 @@ class Writer:
                 if not row["may_add"]:
                     self.refuse("add")
                 for name in sorted(own - free):
-                    if not row[f"may_change_{name}"] and row[name] != default(self.model, name):
+                    if not row[f"may_change_{name}"] and not fills_itself(self.model, name, row[name]):
                         self.refuse("change", name)
                 continue
             changed = {name for name in watched if stored[name] != row[name]}
-            if not changed and not free and not stored["may_change"]:
+            allowed = "may_change", *(f"may_change_{name}" for name in own)
+            if not changed and not free and not any(stored[name] for name in allowed):
                 self.refuse("change")
             for name in sorted(changed - free):
                 if not stored[f"may_change_{name}" if name in special else "may_change"]:
@@ -193,7 +211,9 @@ def writer(model: type[Model], using: str | None = None) -> Writer | None:
         return None
     assert user is not None  # Only a `sudo` can be without a user.
     access = access_of(user)
-    return None if access.is_admin else Writer(access, model, using or router.db_for_write(model))
+    if access.is_admin:
+        return None
+    return Writer(access.before_writing(model), model, using or router.db_for_write(model))
 
 
 @contextmanager
@@ -202,7 +222,10 @@ def checked_save(record: Model, using: str, fields: Collection[str] | None, free
     if not (user := writer(type(record), using)):
         yield
         return
-    with transaction.atomic(using), user.saving(lambda: [record.pk], fields, free, values=record.__dict__):
+    with transaction.atomic(using), ExitStack() as checks:
+        for parent in user.saving_parents(record):
+            checks.enter_context(parent)
+        checks.enter_context(user.saving(lambda: [record.pk], fields, free, values=record.__dict__))
         yield
 
 
@@ -215,10 +238,10 @@ def written_fields(model: type[Model], names: Collection[str] | None) -> set[str
     return {field.name for field in fields if names is None or field.name in names or field.attname in names}
 
 
-def default(model: type[Model], name: str) -> Any:
-    field = model._meta.get_field(name)
-    assert isinstance(field, Field)
-    return field.get_default()
+def fills_itself(model: type[Model], name: str, value: Any) -> bool:
+    """Say whether a new record has this value without anyone choosing it: a default, the current user or the time."""
+    field: Any = model._meta.get_field(name)
+    return getattr(field, "auto_now_add", False) or value == field.pre_save(model(), add=True)
 
 
 @contextmanager
@@ -240,7 +263,8 @@ def checked(
         raise TypeError("Cannot call delete() after values(), values_list() or distinct(*fields).")
     with transaction.atomic(using):
         # By their ids, so that the write can't reach a record that wasn't asked about.
-        ids = list(records.order_by().values_list("pk", flat=True))
+        matching = records.order_by().values_list("pk", flat=True)
+        ids = list(matching)
         if permission == "delete":
             if not user.is_free("delete"):
                 user.require("delete", user.to_ask(ids))
@@ -248,8 +272,12 @@ def checked(
                 yield ids
         else:
             assert values is not None
+            for name in values:
+                if model._meta.get_field(name).primary_key:  # type: ignore[union-attr]
+                    user.refuse("change", name)  # The records would have other ids afterwards, and escape the check.
             with user.saving(lambda: ids, values.keys(), values=values, query=records.query):
-                yield ids
+                # Now they are locked. Somebody else may have changed them just before, so that some no longer match.
+                yield list(matching.filter(pk__in=ids))
 
 
 def check_links(

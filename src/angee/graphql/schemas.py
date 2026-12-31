@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from functools import partial
 from importlib import import_module
 from types import ModuleType
@@ -64,7 +65,19 @@ class Schema(strawberry.Schema):
         if operation and is_live(self._schema, document, operation):
             read = partial(in_thread(recording_tables, live_threads), self.execute_afresh, query, *args, **kwargs)
             return live_answers(read, kwargs["context_value"]["ws"])
-        return await super().stream(query, *args, **kwargs)
+        return self.events(await super().stream(query, *args, **kwargs))
+
+    async def events(self, events: StreamResult) -> StreamResult:
+        """Find out again for each event what the user may see."""
+        user = current_user.get_current_user()
+        assert user is not None  # The middleware has set it.
+        async with aclosing(events):
+            while True:
+                with current_user.user_context(user):
+                    event = await anext(events, None)
+                if event is None:
+                    return
+                yield event
 
     async def answer(self, *args: Any, **kwargs: Any) -> AsyncGenerator[ExecutionResult]:
         yield await in_thread(self.execute_afresh)(*args, **kwargs)

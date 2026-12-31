@@ -1,6 +1,7 @@
 """Permissions, on the notes of `manage.py seed_notes`. Run them in a project that has `iam`."""
 
 from typing import Any
+from unittest import mock
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
@@ -65,6 +66,19 @@ class PermissionTests(TestCase):
             grant.delete()
         with user_context(self.bob):
             self.assertNotIn(self.private, Note.objects.all())
+
+    @mock.patch("angee.iam.models.grant.MANY", 0)  # As if Bob had many.
+    def test_a_grant_cannot_allow_itself(self) -> None:
+        editor = Role.unscoped.get(name="notes/note#editor")
+        with user_context(self.admin):
+            rule = ZedDefinition.objects.get(name="notes/note").as_zed()
+            zed.save(rule.replace("permission share = delete", "permission share = editor"))
+        with user_context(self.bob):
+            Grant.objects.create(role=editor, user=self.alice, record=self.plan)
+            grants = [Grant(role=editor, user=self.bob, record=self.private)]
+            for write in (grants[0].save, lambda: Grant.objects.bulk_create(grants)):
+                with self.assertRaises(PermissionDenied):
+                    write()
 
     def test_a_role_on_the_system_through_one_that_implies_it(self) -> None:
         with user_context(self.admin):
@@ -150,11 +164,28 @@ class PermissionTests(TestCase):
             self.assertIsNone(note.copied)
             self.assertEqual(notes.update(title="Updated"), 1)
             self.assertEqual(notes.get().title, "Updated")
-            with self.assertRaises(PermissionDenied):
-                notes.update(title=F("body"))
+            self.assertIn(note, Note.objects.exclude(body="Anything"))
+            for values in ({"title": F("body")}, {"body": "A guess"}):
+                with self.assertRaises(PermissionDenied):
+                    notes.update(**values)
             note.title = F("body")
             with self.assertRaises(PermissionDenied):
                 note.save(update_fields=["title"])
+
+    def test_a_link_to_a_hidden_record_keeps_the_row(self) -> None:
+        with user_context(self.bob):  # He can't see the folder.
+            note = Note.objects.select_related("folder").get(folder=self.plan.folder_id, pk=self.plan.pk)
+            self.assertIsNone(note.folder)
+        with user_context(self.admin):
+            self.assertEqual(Note.objects.filter(pk=self.plan.pk, folder__name="Private").update(title="Updated"), 1)
+
+    def test_a_transaction_reports_once(self) -> None:
+        with mock.patch("angee.graphql.changes.get_channel_layer") as layer, user_context(self.alice):
+            layer().group_send = send = mock.AsyncMock()
+            with self.captureOnCommitCallbacks(execute=True):
+                for title in ("One", "Two"):
+                    Folder.objects.create(name=title)
+        send.assert_awaited_once()
 
     def test_a_preview_reports_no_changes_in_the_surrounding_transaction(self) -> None:
         reported: set[str] = set()

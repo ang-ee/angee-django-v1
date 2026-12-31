@@ -78,6 +78,8 @@ The question and the change are one transaction. If the answer is no, `Permissio
 
 - **A many-to-many field** belongs to the record that declares it. Adding a tag to a note, or a note to a tag, needs `change` on the note. A `through` model of your own has a rule of its own.
 - **What Django deletes or empties along with a record,** because of `on_delete`, isn't asked about. Whoever may delete a folder also deletes the notes in it.
+- **A child record on top of a parent that exists,** as in `MarkdownPage(page_ptr=page)`, also needs `change` on that parent.
+- **An `update()` can't change an id.** Only `sudo` and admins may.
 - **`unscoped` also shows hidden records,** but a change to them is checked all the same. Only `sudo` and admins skip the checks.
 
 ### Fields that give access
@@ -107,7 +109,9 @@ permission view_remark = change
 
 So whoever wrote a note may change its title, but only those who may change the folder can pin it. If one field in a `save()` isn't allowed, nothing is saved. Saving a note whose `remark` you can't see leaves the remark as it is.
 
-An assignment such as `update(title=F("remark"))` reads the stored remark. It raises `PermissionDenied` if the user can't read that field on every selected record. The same applies to expressions passed to `save()`.
+`update(title=F("remark"))` would show them the remark, and `update(remark="…")` whether a guess is right. So both raise `PermissionDenied`, unless the user may see `remark` on every selected record. The same goes for `note.title = F("remark")` and then `note.save()`.
+
+A many-to-many field has only `change_`, such as `change_tags`. Who sees a tag depends on the rule for tags.
 
 ## Methods
 

@@ -75,9 +75,16 @@ class CheckedModel(models.Model):
         values = user.hidden_values(self) if user else {}
         values = {name: value for name, value in values.items() if self.__dict__[name] is None}
         self.__dict__ |= values
+        # `select_related` leaves None for a linked record they can't see. A computed field may need the record.
+        links = self._state.fields_cache
+        unseen = [field for field in self._meta.concrete_fields if links.get(field.name, self) is None]
+        ids = {field.name: self.__dict__.get(field.attname) for field in unseen}
+        for field in unseen:
+            del links[field.name]
         try:
             yield
         finally:
+            links |= {field.name: None for field in unseen if self.__dict__.get(field.attname) == ids[field.name]}
             self.__dict__ |= {name: None for name, value in values.items() if self.__dict__.get(name) == value}
 
     def full_clean(self, *args: Any, **kwargs: Any) -> None:

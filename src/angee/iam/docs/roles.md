@@ -104,7 +104,7 @@ manage.py createsuperuser
 
 This gives the new user the role `iam/system#admin`. There is no separate superuser column: `user.is_superuser` says whether they have that role, directly, through a group, or through a role that implies it. An admin makes another by granting it.
 
-Admins can work even if a rule is damaged. The graph of the rules shows `system->admin` as one way to get each permission.
+If a rule in the database is damaged, only admins can work with the records of that model, until it is saved again. The graph of the rules shows `system->admin` as one way to get each permission.
 
 Whoever may edit rules, or what a role implies, can give themselves any permission. So leave that to admins.
 

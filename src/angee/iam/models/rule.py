@@ -79,7 +79,9 @@ class DefinitionManager(UnscopedManager["ZedDefinition"]):
             except KeyError, TypeError, AttributeError:
                 if edited_only:
                     raise
-                logger.exception("The rule %s is damaged, so it gives nobody access.", name)
+                logger.exception("The rule %s is damaged, so only admins have access.", name)
+                if kind == "definition":
+                    definitions[name] = Definition.closed(name)
         return Policy(definitions, caveats, role_links)
 
     def write(self, changes: Policy, is_edited: bool) -> None:

@@ -121,7 +121,7 @@ type Mutation {
 | [Changing many records](docs/many-records.md) | One mutation for one record, a selection, or everything that matches |
 | [Errors](docs/errors.md) | How a refusal reaches the client |
 | [Extending another addon](docs/extensions.md) | Adding fields to a model and API that another addon owns |
-| [Records of any kind](docs/records.md) | Comments, tags and sharing on any model, and ids |
+| [Records of any kind](docs/records.md) | How ids work, and a proposal for comments, tags and sharing on any model |
 | [Permissions](docs/permissions.md) | Who checks them, and which controls to show |
 | [Live updates](docs/live-updates.md) | Keeping open pages up to date |
 | [Clients](docs/clients.md) | Exporting and reading the schema |

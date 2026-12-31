@@ -7,6 +7,7 @@ Every queryset of a `BaseModel` leaves out what the [current user](current-user.
 | `Note.objects.all()` | The notes they may view |
 | `.select_related("folder")` | `None` for a folder they may not view |
 | `.filter(folder__name="Salaries")` | Nothing, if they may not view that folder. Its name can't be guessed this way |
+| `.exclude(remark="…")` | Keeps the records whose `remark` they can't see, like those where it is empty |
 | `Folder.objects.annotate(n=Count("notes"))` | Counts only the notes they may view |
 | `Task.objects.annotate(n=Count("tags"))` | Counts only the tags they may view, also through a many-to-many link. With a `through` model of your own, its rule decides |
 | `folder.notes.all()`, `.prefetch_related("notes")` | The notes they may view |
@@ -26,6 +27,8 @@ The filter is worked out when the query runs, not when it is written. A queryset
 
 A manager of your own is filtered too, as long as its queryset extends `BaseQuerySet`.
 
+On PostgreSQL, `select_for_update()` can't lock a record that a link might not find, and here any link might not. So with `select_related`, lock only the records themselves: `select_for_update(of=("self",))`.
+
 ## What isn't filtered or checked
 
 - **`note.folder`, when it is loaded only then.** Django reads it with `unscoped`. Load it in the query with `select_related`, or ask `has_perm`. `prefetch_related("folder")` does the same; write `Prefetch("folder", Folder.objects.all())`. GraphQL already loads links through `objects`.
@@ -33,7 +36,7 @@ A manager of your own is filtered too, as long as its queryset extends `BaseQuer
 - **Models that don't extend `BaseModel`,** such as Django's own `auth.Group`. Use `iam.Group` and `iam.Permission`, which are filtered.
 - **Raw SQL.**
 - **The table behind a many-to-many field,** when you write to it directly, as in `Note.tags.through.objects.create(…)`. Use `note.tags.add(…)`, which is checked.
-- **`@computed` fields.** They store one value for everyone. Use [unscoped inputs](../../base/README.md#stored-computed-fields) for related records.
+- **`@computed` fields.** They store [one value for everyone](../../base/README.md#stored-computed-fields), calculated from all records.
 - **Uniqueness.** A duplicate of a hidden record is refused, which does tell that it exists.
 
 **Removing many-to-many links** touches only what the user may view. `project.members.set([ann])` and `project.members.clear()` keep the members they can't see, without an error.
@@ -133,7 +136,8 @@ These parts of Django aren't documented, so check this addon with every new vers
 
 | | Used to |
 |---|---|
-| `Query.join_class`, `where` and `alias_map` | Add the conditions |
+| `Query.join_class`, `where` and `alias_map`, `Join` | Add the conditions |
+| `Query.build_filter` and `is_nullable` | Keep the records whose link or field is hidden |
 | `Query.get_compiler`, `SQLCompiler.compile` and `Col` | Write the `WITH` and mask fields the user can't see |
 | `Query.resolve_ref`, `Col.identity` and `Col.relabeled_clone` | Keep field rules on `OuterRef` and match selected columns in unions |
 | `Query._gen_cols` | Find the fields an expression reads, including references to the outer query |
@@ -141,4 +145,4 @@ These parts of Django aren't documented, so check this addon with every new vers
 | `Model.save_base` | Ask the rule for every way to save one record |
 | `QuerySet(model, query)` and `select_for_update(of=…)` | Ask the rules about stored records, and lock them |
 | `QuerySet._not_support_combined_queries` and `_fields` | Preserve Django's restrictions on bulk writes |
-| `connection.run_on_commit` | Discard access read in a transaction after a commit or rollback, including a savepoint rollback |
+| `connection.run_on_commit` and `atomic_blocks` | Notice a rollback, also of a savepoint, after a change to access |

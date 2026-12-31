@@ -11,12 +11,13 @@ from computedfields.models import (
 from computedfields.resolver import active_resolver
 from django.core import checks
 from django.core.exceptions import FieldError
-from django.db import models, transaction
+from django.db import DEFAULT_DB_ALIAS, NotSupportedError, models, transaction
 from django.db.models.base import ModelBase
 from django.db.models.options import Options
 from django.db.models.sql import Query
 from django_compose.models import Composable
 
+from angee.base.current_user import sudo
 from angee.base.fields import SqidField
 from angee.base.models.stamped import StampedQuerySet
 from angee.base.models.state import StateMixin
@@ -25,6 +26,11 @@ from angee.base.models.user_stamped import UserStampedMixin
 from angee.base.signals import rows_written
 
 TITLES = ("title", "name", "label", "display_name")
+
+
+# A computed value is the same for everyone, so it is calculated from all records, whoever saves.
+active_resolver._compute = sudo(active_resolver._compute)  # type: ignore[method-assign]
+active_resolver._bulk_updater = sudo(active_resolver._bulk_updater)  # type: ignore[method-assign]
 
 
 class WriteQuerySet[M: models.Model](models.QuerySet[M]):
@@ -109,6 +115,8 @@ class BaseQuerySet[M: BaseModel](StampedQuerySet[M], WriteQuerySet[M]):
         ):
             return super()._update_rows(fields, values, ids)
 
+        if self.db != DEFAULT_DB_ALIAS:
+            raise NotSupportedError("django-computedfields would write the new values to the default database.")
         with transaction.atomic(self.db):
             # The update may change which rows this queryset matches.
             if ids is None:

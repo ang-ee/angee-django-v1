@@ -3,7 +3,7 @@
 import logging
 from collections import defaultdict
 from collections.abc import Collection, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import reduce
 from operator import and_, or_
 from typing import Any
@@ -38,17 +38,22 @@ def access_of(user: current_user.User) -> Access:
     cache = current_user.cache().setdefault(Access, {})
     access: Access | None
     access, hooks = cache.get(user.pk, (None, None))
-    # Access read inside atomic() can include uncommitted grants. Django replaces this list
-    # on commit and rollback, including a rollback to a savepoint.
+    # A rollback may undo a change to access. Django then replaces its list of `on_commit` hooks, which tells us.
     if access is None or hooks is not None and hooks is not connection.run_on_commit:
         access = user.read_access()  # type: ignore[attr-defined]  # `iam.User` has it.
-        cache[user.pk] = access, connection.run_on_commit if connection.in_atomic_block else None
+        cache[user.pk] = access, connection.run_on_commit if changed_in_this_transaction() else None
     return access
 
 
 def forget_access(**kwargs: Any) -> None:
     """An access change applies to the next query, even before the transaction commits."""
     current_user.forget(Access)
+    connection.access_changed_in = connection.atomic_blocks[:1]  # type: ignore[attr-defined]
+
+
+def changed_in_this_transaction() -> bool:
+    """Say whether access changed since the outermost `atomic` began, which stands for the transaction."""
+    return connection.in_atomic_block and connection.atomic_blocks[:1] == getattr(connection, "access_changed_in", None)
 
 
 @dataclass(eq=False)
@@ -74,6 +79,23 @@ class Access:
     @property
     def is_admin(self) -> bool:
         return (None, ADMIN) in self.roles
+
+    def before_writing(self, model: type[Model]) -> Access:
+        """Return the access to ask while records of `model` are written.
+
+        Whoever has many grants has the ids of their records as a query. A new grant would be in it, and so allow
+        itself. So read the ids before the write.
+        """
+        queries = [ids for records in self.roles.values() for ids in records if isinstance(ids, QuerySet)]
+        if not any(ids.model is model for ids in queries):
+            return self
+        roles: dict[tuple[int | None, str], list[Ids]] = {
+            place: [
+                set(ids.values_list("object_id", flat=True)) if isinstance(ids, QuerySet) else ids for ids in records
+            ]
+            for place, records in self.roles.items()
+        }
+        return replace(self, roles=roles)
 
     def rule_permissions(self, app_label: str | None = None) -> Iterator[str]:
         """Yield the permissions the rules give on every record of a model."""

@@ -52,6 +52,12 @@ class PermissionBackend(ModelBackend):
     async def ahas_module_perms(self, *args: Any, **kwargs: Any) -> bool:
         return await sync_to_async(self.has_module_perms)(*args, **kwargs)
 
+    # Which permissions somebody has doesn't depend on who may view permissions and groups.
+    get_user_permissions = current_user.sudo(ModelBackend.get_user_permissions)
+    get_group_permissions = current_user.sudo(ModelBackend.get_group_permissions)
+    aget_user_permissions = current_user.sudo(ModelBackend.aget_user_permissions)
+    aget_group_permissions = current_user.sudo(ModelBackend.aget_group_permissions)
+
     # This finds out who the current user is, so there is none yet.
     def get_user(self, user_id: int) -> User | None:  # type: ignore[override]
         with current_user.sudo():
