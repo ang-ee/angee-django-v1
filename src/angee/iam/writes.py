@@ -217,12 +217,10 @@ def is_default_on_create(model: type[Model], name: str, value: Any) -> bool:
         return bool(value == (user.pk if user else None))
     if getattr(field, "auto_now_add", False):
         return True
-    if field.has_default():
-        default = field.default
-        if callable(default):
-            return not field.editable
-        return bool(value == (default.pk if isinstance(default, Model) else default))
-    return bool(value == ("" if field.empty_strings_allowed else None))
+    if field.has_default() and callable(field.default):
+        return not field.editable
+    default = field.get_default()
+    return bool(value == (default.pk if isinstance(default, Model) else default))
 
 
 @contextmanager

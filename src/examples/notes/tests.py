@@ -5,7 +5,7 @@ from unittest import mock
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
-from django.db import connection, transaction
+from django.db import connection, models, transaction
 from django.db.models import F, Prefetch
 from django.db.models.fetch_modes import FETCH_RAISE, FieldFetchBlocked
 from django.test import TestCase
@@ -15,7 +15,7 @@ from django.utils import timezone
 from angee.base.current_user import sudo, user_context
 from angee.graphql.changes import mutation_tables
 from angee.graphql.schemas import schemas
-from angee.iam import zed
+from angee.iam import writes, zed
 from angee.iam.access import access_of
 from angee.iam.models import Grant, Role, User, ZedDefinition
 from examples.notes.models import Folder, Note
@@ -212,6 +212,10 @@ class PermissionTests(TestCase):
                 Note.objects.create(title="Forged", folder=self.plan.folder, created_by=self.bob)
             with self.assertRaises(PermissionDenied):
                 Note.objects.create(title="Injected", folder=self.plan.folder, body="not default")
+            # Implicit defaults follow Django's `field.get_default()`, including `None` for a nullable CharField.
+            with mock.patch.object(Note._meta, "get_field", return_value=models.CharField(null=True)):
+                self.assertTrue(writes.is_default_on_create(Note, "body", None))
+                self.assertFalse(writes.is_default_on_create(Note, "body", ""))
 
     def test_not_equal_caveat_excludes_null(self) -> None:
         with user_context(self.admin):
