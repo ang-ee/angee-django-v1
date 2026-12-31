@@ -24,13 +24,13 @@ class TreeQuerySet[M: TreeMixin](BaseQuerySet[M]):
             raise FieldError("To move a record, change its parent and call save().")
         return super().update(**values)
 
-    def _bulk_create(self, objs: list[M], batch_size: int | None) -> list[M]:
+    def _bulk_create(self, objs: list[M], *args: Any, **kwargs: Any) -> list[M]:
         """Create records whose parents exist already. Create a tree one level at a time, from the top."""
         parents = self.model._base_manager.using(self.db).filter(pk__in={obj.parent_id for obj in objs} - {None})
         above = {parent.pk: {parent.pk} for parent in parents.select_for_update(no_key=True).order_by("pk")}
         for parent, ancestor in parents.filter(ancestors__isnull=False).values_list("pk", "ancestors"):
             above[parent].add(ancestor)
-        objs = super()._bulk_create(objs, batch_size)
+        objs = super()._bulk_create(objs, *args, **kwargs)
         to_python = self.model._meta.pk.to_python
         add_ancestors(self.model, {obj.pk: above.get(to_python(obj.parent_id), ()) for obj in objs}, self.db)
         return objs

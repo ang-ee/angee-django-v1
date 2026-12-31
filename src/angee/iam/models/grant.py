@@ -91,14 +91,8 @@ class Grant(BaseModel):
     def clean(self) -> None:
         """Refuse a role on a record of another model, where it would do nothing."""
         super().clean()
-        if not self.content_type:
-            return
-        # A role that an admin made is for the records of the roles it implies.
-        role = self.role.name
-        roles = {role}
-        if "#" not in role:
-            policy = ZedDefinition.unscoped.db_manager(self._state.db).policy()
-            roles = policy.roles_for(role)
-        models = {model_of(name.partition("#")[0]) for name in roles if "#" in name}
-        if self.content_type.model_class() not in models:
-            raise ValidationError({"role": "This role is for records of another model."})
+        if self.content_type:
+            # A role is also for the records of the roles it implies.
+            roles = ZedDefinition.unscoped.db_manager(self._state.db).policy().with_implied(self.role.name)
+            if self.content_type.model_class() not in {model_of(name.partition("#")[0]) for name in roles}:
+                raise ValidationError({"role": "This role is for records of another model."})

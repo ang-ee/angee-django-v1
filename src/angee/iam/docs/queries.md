@@ -144,5 +144,6 @@ These parts of Django aren't documented, so check this addon with every new vers
 | `SQLCompiler.get_default_columns` and `get_select_from_parent` | Select inherited fields separately when parent and child need their own values |
 | `Model.save_base` | Ask the rule for every way to save one record |
 | `QuerySet(model, query)` and `select_for_update(of=…)` | Ask the rules about stored records, and lock them |
-| `QuerySet._not_support_combined_queries` and `_fields` | Preserve Django's restrictions on bulk writes |
+| `QuerySet._not_support_combined_queries` and `_fields` | Refuse the bulk writes that Django refuses |
+| `Query.clear_where`, `reset_refcounts` and `add_filter` | Update only the records that were asked about, and keep the annotations |
 | `connection.run_on_commit` and `atomic_blocks` | Notice a rollback, also of a savepoint, after a change to access |

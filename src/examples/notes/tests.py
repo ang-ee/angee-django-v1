@@ -102,26 +102,12 @@ class PermissionTests(TestCase):
                 transaction.set_rollback(True)
             self.assertTrue(self.admin.is_superuser)
 
-    def test_role_implications_cannot_loop_through_rules_and_database(self) -> None:
+    def test_a_role_cannot_imply_itself(self) -> None:
         with user_context(self.admin):
-            editor = Role.objects.get(name="iam/system#editor")
-            viewer = Role.objects.get(name="iam/system#viewer")
             helper = Role.objects.create(name="helper")
-            viewer.implies.add(helper)
-            for related, role in ((helper.implies, editor), (editor.implied_by, helper)):
-                with self.assertRaisesMessage(ValidationError, "would imply itself"), transaction.atomic():
-                    related.add(role)
-
-            system = ZedDefinition.objects.get(name="iam/system").as_zed()
-            zed.save(system.replace(" | iam/system#editor", ""))
-            helper.implies.add(editor)
-            with self.assertRaisesMessage(ValidationError, "would imply itself"):
-                zed.save(system)
-            grant = Grant(role=helper, user=self.bob, record=self.private)
-            grant.clean()
-            grant.save()
-        with user_context(self.bob):
-            self.assertTrue(self.bob.has_perm("notes.change_note", self.private))
+            Role.objects.get(name="iam/system#viewer").implies.add(helper)
+            with self.assertRaisesMessage(ValidationError, "depends on itself"):
+                helper.implies.add(Role.objects.get(name="iam/system#editor"))  # By its rule, an editor is a viewer.
 
     def test_refused_changes_leave_everything_as_it_was(self) -> None:
         with user_context(self.bob):

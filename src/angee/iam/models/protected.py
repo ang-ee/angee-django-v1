@@ -16,6 +16,7 @@ from angee.iam.query import PermissionQuery
 class CheckedModel(models.Model):
     """Asks the rules whenever a record is written, or a method with `@permission_required` is called."""
 
+    query_class = PermissionQuery  # What `objects` starts from.
     changed_by_method: Collection[str] = ()  # The next `save()` may write these fields.
 
     class Meta:
@@ -28,15 +29,15 @@ class CheckedModel(models.Model):
     @classmethod
     def checked(
         cls, permission: str, records: Iterable[models.Model], using: str, values: dict[str, Any] | None = None
-    ) -> AbstractContextManager[list[Any] | None]:
+    ) -> AbstractContextManager[Any]:
         return writes.checked(cls, permission, records, using, values)
 
     @contextmanager
     def checked_call(self, permission: str) -> Iterator[None]:
         using = self._state.db or router.db_for_write(type(self), instance=self)
         with transaction.atomic(using), self.with_hidden_fields():
-            if user := writes.writer(type(self), using):
-                user.require(permission, [self.pk])
+            if writer := writes.writer_for(type(self), using):
+                writer.require(permission, [self.pk])
             before = self.loaded_values()
             with writes.in_method(self):
                 yield
@@ -71,8 +72,8 @@ class CheckedModel(models.Model):
 
     @contextmanager
     def with_hidden_fields(self) -> Iterator[None]:
-        user = writes.writer(type(self), self._state.db) if self.pk else None
-        values = user.hidden_values(self) if user else {}
+        writer = writes.writer_for(type(self), self._state.db) if self.pk else None
+        values = writer.hidden_values(self) if writer else {}
         values = {name: value for name, value in values.items() if self.__dict__[name] is None}
         self.__dict__ |= values
         # `select_related` leaves None for a linked record they can't see. A computed field may need the record.
@@ -93,15 +94,14 @@ class CheckedModel(models.Model):
 
     def refresh_from_db(self, *args: Any, **kwargs: Any) -> None:
         super().refresh_from_db(*args, **kwargs)  # Django reads everything here.
-        if get_signed_in_user() and (user := writes.writer(type(self), self._state.db)):
-            self.__dict__ |= dict.fromkeys(user.hidden_values(self))
+        if get_signed_in_user() and (writer := writes.writer_for(type(self), self._state.db)):
+            self.__dict__ |= dict.fromkeys(writer.hidden_values(self))
 
 
 class ProtectedModel(CheckedModel, Composable, extends=BaseModel):
     """Extends every model, so that queries leave out what the current user may not view, and every write is checked."""
 
     grants = GrantsField("iam.Grant")
-    query_class = PermissionQuery  # What `objects` starts from.
 
     class Meta:
         abstract = True

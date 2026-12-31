@@ -1,4 +1,4 @@
-"""Refuses rules that don't fit the models or each other. Only `check`, `migrate` and an edit need it."""
+"""Refuses rules that don't fit the models or each other, and roles that need themselves."""
 
 from collections.abc import Iterable, Mapping
 from graphlib import CycleError, TopologicalSorter
@@ -34,7 +34,7 @@ def validate_policy(policy: Policy) -> None:
     for caveat in policy.caveats.values():
         validate_caveat(caveat)
     validate_system(policy)
-    refuse_loops(policy.implied)
+    refuse_loops(policy.implies)
     for name, definition in policy.definitions.items():
         if name == SYSTEM:
             continue
@@ -60,10 +60,8 @@ def validate_policy(policy: Policy) -> None:
                 raise ValidationError(f"{name} has no permission {permission}, which the method {method} asks for.")
 
     permissions = [(definition, name) for definition in policy.definitions.values() for name in definition.permissions]
-    refuse_loops({(definition.name, name): names_in(definition, name) for definition, name in permissions})
-    refuse_loops(
-        {(definition.name, name): asked_of_parents(policy, definition, name) for definition, name in permissions}
-    )
+    refuse_loops({f"{rule.name}#{name}": names_in(rule, name) for rule, name in permissions})
+    refuse_loops({f"{rule.name}#{name}": asked_of_parents(policy, rule, name) for rule, name in permissions})
 
 
 def validate_system(policy: Policy) -> None:
@@ -205,15 +203,15 @@ def fields_in(condition: list[Any]) -> Iterable[str]:
             yield name
 
 
-def names_in(definition: Definition, permission: str) -> set[tuple[str, str]]:
+def names_in(definition: Definition, permission: str) -> set[str]:
     """Return the other permissions of the same model that a permission names."""
     parts = {part for way in definition.permissions[permission] for part in way}
-    return {(definition.name, part) for part in parts & set(definition.permissions)}
+    return {f"{definition.name}#{part}" for part in parts & set(definition.permissions)}
 
 
-def asked_of_parents(policy: Policy, definition: Definition, permission: str) -> set[tuple[str, str]]:
+def asked_of_parents(policy: Policy, definition: Definition, permission: str) -> set[str]:
     """Return the permissions that `Access.evaluate` needs before this one. It goes the same way."""
-    needed: set[tuple[str, str]] = set()
+    needed: set[str] = set()
     rest, model = [permission], model_of(definition.name)
     while rest and model:
         asked = rest.pop()
@@ -223,18 +221,14 @@ def asked_of_parents(policy: Policy, definition: Definition, permission: str) ->
                 if name in definition.permissions:
                     rest.append(name)
                 elif wanted and (len(way) > 1 or not definition.relations[name].is_inherited(model, asked, wanted)):
-                    parents = [policy.by_model.get(parent) for parent in definition.relations[name].parents(model)]
-                    needed |= {(parent.name, wanted) for parent in parents if parent and wanted in parent.permissions}
+                    rules = [policy.by_model.get(parent) for parent in definition.relations[name].parents(model)]
+                    needed |= {f"{rule.name}#{wanted}" for rule in rules if rule and wanted in rule.permissions}
     return needed
 
 
-def refuse_loops[T: (str, tuple[str, str])](graph: Mapping[T, Iterable[T]]) -> None:
-    """Refuse a role or permission that depends on itself."""
+def refuse_loops(graph: Mapping[str, Iterable[str]]) -> None:
+    """Refuse a role or a permission that needs itself, given as {name: those it needs}."""
     try:
         TopologicalSorter(graph).prepare()
     except CycleError as error:
-        node = error.args[1][0]
-        if isinstance(node, str):
-            raise ValidationError(f"{node} would imply itself.") from None
-        type, name = node
-        raise ValidationError(f"{type}: {name} depends on itself.") from None
+        raise ValidationError(f"{error.args[1][0]} depends on itself.") from None

@@ -123,5 +123,5 @@ def on_write(sender: type[Model], using: str, action: str | None = None, **kwarg
 
 
 @receiver(resolver_update)
-def on_computed(model: type[Model], using: str | None = None, **kwargs: Any) -> None:
-    on_write(model, using or router.db_for_write(model))
+def on_computed(model: type[Model], **kwargs: Any) -> None:
+    on_write(model, router.db_for_write(model))

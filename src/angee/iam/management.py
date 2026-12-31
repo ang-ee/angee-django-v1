@@ -66,4 +66,4 @@ def load_rules(
                 elif row.is_edited and row.content != rule.as_json():
                     stdout.write(f"  {name} was edited here, so it stays as it is. The app's own version differs.\n")
         rules.write(changes, is_edited=False)
-        refuse_loops(rules.policy().implied)
+        refuse_loops(rules.policy().implies)

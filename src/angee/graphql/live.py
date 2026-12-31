@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import suppress
 from typing import Any
 
 from django.db import connection
@@ -20,7 +21,7 @@ from strawberry.types import ExecutionResult
 from angee.graphql.changes import tables_in
 
 INTERVAL = 1  # The fewest seconds between two answers.
-REREAD = 600  # Reread by this deadline even if the notification for a change was lost.
+REREAD = 600  # After so many seconds, it runs again anyway, in case a message was lost.
 
 
 def is_live(schema: GraphQLSchema, document: DocumentNode, operation: OperationDefinitionNode) -> bool:
@@ -47,19 +48,16 @@ async def live_answers(
     while True:
         async with consumer.listen_to_channel("written", groups=["written"]) as messages:
             answer, read_tables = await read()
-            deadline = asyncio.get_running_loop().time() + REREAD
             tables |= read_tables
             if last is None or (answer.data, answer.errors) != (last.data, last.errors):
                 last = answer
                 yield answer
             await asyncio.sleep(INTERVAL)
-            try:
-                async with asyncio.timeout_at(deadline):
+            with suppress(TimeoutError):
+                async with asyncio.timeout(REREAD):
                     async for message in messages:
                         if tables.intersection(message["tables"]):
                             break
-            except TimeoutError:
-                pass  # An unrelated write cannot postpone the next read.
 
 
 def recording_tables[**P, T](function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> tuple[T, set[str]]:

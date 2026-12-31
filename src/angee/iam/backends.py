@@ -28,9 +28,6 @@ class PermissionBackend(ModelBackend):
             return True
         return obj is not None and access.records(model, permission).filter(pk=obj.pk).exists()
 
-    async def ahas_perm(self, *args: Any, **kwargs: Any) -> bool:
-        return await sync_to_async(self.has_perm)(*args, **kwargs)
-
     def get_all_permissions(self, user: User | AnonymousUser, obj: Model | None = None) -> set[str]:
         """Include whole-model permissions given by the rules."""
         if obj is not None:
@@ -41,16 +38,6 @@ class PermissionBackend(ModelBackend):
 
     async def aget_all_permissions(self, *args: Any, **kwargs: Any) -> set[str]:
         return await sync_to_async(self.get_all_permissions)(*args, **kwargs)
-
-    def has_module_perms(self, user: User | AnonymousUser, app_label: str) -> bool:
-        """Check the requested app without evaluating rules for every installed app."""
-        access = access_of(user)
-        if access.is_admin or any(name.startswith(f"{app_label}.") for name in access.permissions):
-            return True
-        return any(access.rule_permissions(app_label))
-
-    async def ahas_module_perms(self, *args: Any, **kwargs: Any) -> bool:
-        return await sync_to_async(self.has_module_perms)(*args, **kwargs)
 
     # Which permissions somebody has doesn't depend on who may view permissions and groups.
     get_user_permissions = current_user.sudo(ModelBackend.get_user_permissions)

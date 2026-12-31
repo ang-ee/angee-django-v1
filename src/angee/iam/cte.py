@@ -7,7 +7,6 @@ refers to that name.
 
 from collections.abc import Hashable, Sequence
 from contextvars import ContextVar
-from functools import cache
 from typing import Any
 
 from django.db import connections
@@ -46,14 +45,6 @@ class CTECompiler(SQLCompiler):
         return sql, (*(param for _, _, cte_params in ctes.values() for param in cte_params), *params)
 
 
-@cache
-def compiler_for_backend(compiler: type[CTECompiler], native: type[SQLCompiler]) -> type[CTECompiler]:
-    """Keep the database's own compiler methods in the superclass chain."""
-    if issubclass(compiler, native):
-        return compiler
-    return type(compiler.__name__, (compiler, native), {})
-
-
 class CTEQuery(Query):
     """A query that can start with a WITH."""
 
@@ -62,14 +53,9 @@ class CTEQuery(Query):
     def get_compiler(
         self, using: str | None = None, connection: BaseDatabaseWrapper | None = None, elide_empty: bool = True
     ) -> SQLCompiler:
-        if using is None and connection is None:
-            raise ValueError("Need either using or connection")
         nested = connection is not None  # Django passes the connection to queries inside another one.
-        if using:
-            connection = connections[using]
-        assert connection is not None
-        compiler_class = compiler_for_backend(self.compiler_class, connection.ops.compiler(self.compiler))
-        compiler = compiler_class(self, connection, using, elide_empty)
+        # SQLite and PostgreSQL both use Django's own `SQLCompiler`, which ours extends.
+        compiler = self.compiler_class(self, connections[using] if using else connection, using, elide_empty)
         compiler.nested = nested
         return compiler
 

@@ -13,8 +13,11 @@ from django.contrib.auth import get_permission_codename
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models import Model, Q, QuerySet
+from django.db.models.signals import m2m_changed, post_delete, post_save
+from django.dispatch import receiver
 
 from angee.base import current_user
+from angee.base.signals import rows_written
 from angee.iam.cte import CTEQuery, SharedSubquery
 from angee.iam.policy import ADMIN, ANY, SELF, SYSTEM, Definition, Policy, Relation, Source
 
@@ -31,6 +34,15 @@ def permission_name(model: type[Model], action: str) -> str:
     return f"{model._meta.app_label}.{get_permission_codename(action, model._meta)}"
 
 
+def current_access() -> Access:
+    """Return what the current code may do: what its user may, or everything inside `sudo`."""
+    user = current_user.get_current_user()
+    if current_user.in_sudo():
+        return EVERYTHING
+    assert user is not None  # Only a `sudo` can be without a user.
+    return access_of(user)
+
+
 def access_of(user: current_user.User) -> Access:
     """Return what the user may do, read once per block of `user_context`: a request, or an operation on a WebSocket."""
     if not user.is_active:  # An anonymous visitor isn't either.
@@ -45,10 +57,13 @@ def access_of(user: current_user.User) -> Access:
     return access
 
 
-def forget_access(**kwargs: Any) -> None:
-    """An access change applies to the next query, even before the transaction commits."""
-    current_user.forget(Access)
-    connection.access_changed_in = connection.atomic_blocks[:1]  # type: ignore[attr-defined]
+@receiver([post_save, post_delete, m2m_changed, rows_written])
+def forget_access(sender: type[Model], **kwargs: Any) -> None:
+    """Read the access again at the next query, after a change to users, groups, roles, rules or grants."""
+    models = sender._meta.concrete_model or sender, *sender._meta.all_parents  # The sender may be a proxy or a child.
+    if any(model._meta.app_label in ("auth", "iam") for model in models):
+        current_user.forget(Access)
+        connection.access_changed_in = connection.atomic_blocks[:1]  # type: ignore[attr-defined]
 
 
 def changed_in_this_transaction() -> bool:
@@ -73,7 +88,7 @@ class Access:
         """Add the roles that theirs imply, on the same records."""
         given, self.roles = self.roles, defaultdict(list)
         for (type, role), records in given.items():
-            for name in self.policy.roles_for(role):
+            for name in self.policy.with_implied(role):
                 self.roles[type, name] += records
 
     @property
@@ -97,11 +112,9 @@ class Access:
         }
         return replace(self, roles=roles)
 
-    def rule_permissions(self, app_label: str | None = None) -> Iterator[str]:
+    def rule_permissions(self) -> Iterator[str]:
         """Yield the permissions the rules give on every record of a model."""
         for model in apps.get_models():
-            if app_label is not None and model._meta.app_label != app_label:
-                continue
             # A proxy can be asked under either name, e.g. auth.view_group and iam.view_group.
             rule = self.policy.by_model.get(model._meta.concrete_model, NO_RULE)
             for name in rule.permissions:
@@ -154,7 +167,7 @@ class Access:
         links: dict[tuple[str, tuple[str, ...]], set[str]] = defaultdict(set)
         inherits = False
         for way in ways:
-            match [part for part in way if "->" in part and not definition.is_about_system(part)]:
+            match [part for part in way if definition.is_link(part)]:
                 case [link]:
                     name, _, wanted = link.partition("->")
                     links[name, tuple(part for part in way if part != link)].add(wanted)
@@ -257,3 +270,4 @@ def without_joins(model: type[Model], condition: Q) -> Q:
 
 
 NOBODY = Access()
+EVERYTHING = Access(roles={(None, ADMIN): []})

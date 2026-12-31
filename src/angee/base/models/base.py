@@ -1,4 +1,4 @@
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any, ClassVar, Self, cast
 
@@ -19,7 +19,7 @@ from django_compose.models import Composable
 
 from angee.base.current_user import sudo
 from angee.base.fields import SqidField
-from angee.base.models.stamped import StampedQuerySet
+from angee.base.models.stamped import StampedQuerySet, auto_now_fields
 from angee.base.models.state import StateMixin
 from angee.base.models.time_stamped import TimeStampedMixin
 from angee.base.models.user_stamped import UserStampedMixin
@@ -27,74 +27,13 @@ from angee.base.signals import rows_written
 
 TITLES = ("title", "name", "label", "display_name")
 
-
 # A computed value is the same for everyone, so it is calculated from all records, whoever saves.
 active_resolver._compute = sudo(active_resolver._compute)  # type: ignore[method-assign]
 active_resolver._bulk_updater = sudo(active_resolver._bulk_updater)  # type: ignore[method-assign]
 
 
-class WriteQuerySet[M: models.Model](models.QuerySet[M]):
-    """Check and report bulk writes, including those on Django's own models exposed through proxies."""
-
-    def update(self, **values: Any) -> int:
-        self._for_write = True
-        fields = {self.model._meta.get_field(name).name for name in values}
-        with self.model.checked("change", self, self.db, values) as ids:
-            rows = self
-            if ids is not None:
-                # An UpdateQuery would run the original filters again without the field masks.
-                # Keep annotations for assignments such as update(title=F("new_title")).
-                rows = self.all()
-                rows.query.clear_where()
-                rows.query.reset_refcounts({})
-                rows.query.add_filter("pk__in", ids)
-            count = rows._update_rows(fields, values, ids)
-            if count:
-                rows_written.send(self.model, using=self.db)
-        self._result_cache = None  # Django cleared the cache on the checked queryset, which can be a clone.
-        return count
-
-    def _update_rows(self, fields: set[str], values: dict[str, Any], ids: list[Any] | None) -> int:
-        return super().update(**values)
-
-    def delete(self) -> tuple[int, dict[str, int]]:
-        self._for_write = True
-        with self.model.checked("delete", self, self.db) as ids:
-            # Applying the filters again during a cascade could change which rows match.
-            rows = self if ids is None else self.model._base_manager.using(self.db).filter(pk__in=ids)
-            result = super(WriteQuerySet, rows).delete()
-        self._result_cache = None
-        return result
-
-    delete.alters_data = True  # type: ignore[attr-defined]
-    delete.queryset_only = True  # type: ignore[attr-defined]  # As in Django: `Note.objects.delete()` doesn't exist.
-
-    def bulk_create(
-        self,
-        objs: Iterable[M],
-        batch_size: int | None = None,
-        ignore_conflicts: bool = False,
-        update_conflicts: bool = False,
-        update_fields: Collection[str] | None = None,
-        unique_fields: Collection[str] | None = None,
-    ) -> list[M]:
-        if ignore_conflicts or update_conflicts:
-            raise TypeError("Conflict options would make it unclear which records to check.")
-        self._for_write = True
-        objs = list(objs)
-        with transaction.atomic(self.db), self.model.checked("add", objs, self.db):
-            created = self._bulk_create(objs, batch_size)
-            if created:
-                rows_written.send(self.model, using=self.db)
-            return created
-
-    def _bulk_create(self, objs: list[M], batch_size: int | None) -> list[M]:
-        """Extend this to include dependent changes in the same checked write."""
-        return super().bulk_create(objs, batch_size)
-
-
-class BaseQuerySet[M: BaseModel](StampedQuerySet[M], WriteQuerySet[M]):
-    """Also keep computed fields correct when many rows are written at once."""
+class BaseQuerySet[M: models.Model](StampedQuerySet[M]):
+    """Check, stamp and report what is written to many rows at once, and keep computed fields correct."""
 
     def __init__(
         self,
@@ -107,30 +46,59 @@ class BaseQuerySet[M: BaseModel](StampedQuerySet[M], WriteQuerySet[M]):
             query = model.query_class(model)
         super().__init__(model, query, using, hints)
 
-    def _update_rows(self, fields: set[str], values: dict[str, Any], ids: list[Any] | None) -> int:
+    def update(self, **values: Any) -> int:
+        self._for_write = True
+        fields = {self.model._meta.get_field(name).name for name in values}
         if computed := fields & set(active_resolver.get_computedfields(self.model)):
             raise FieldError(f"Computed fields cannot be updated: {', '.join(sorted(computed))}.")
+        with self.model.checked("change", self, self.db, values) as rows:
+            count: int = rows._update_rows(fields, values)
+            if count:
+                rows_written.send(self.model, using=self.db)
+        self._result_cache = None  # Django cleared the cache of `rows`, which can be another queryset.
+        return count
+
+    def _update_rows(self, fields: set[str], values: dict[str, Any]) -> int:
+        fields |= {field.name for field in auto_now_fields(self.model)}
         if not (
             active_resolver.get_local_mro(self.model, fields) or active_resolver.get_model_updates(self.model, fields)
         ):
-            return super()._update_rows(fields, values, ids)
-
+            return super().update(**values)
         if self.db != DEFAULT_DB_ALIAS:
             raise NotSupportedError("django-computedfields would write the new values to the default database.")
         with transaction.atomic(self.db):
             # The update may change which rows this queryset matches.
-            if ids is None:
-                ids = list(self.order_by().values_list("pk", flat=True))
+            ids = list(self.order_by().values_list("pk", flat=True))
             rows = self.model._base_manager.using(self.db).filter(pk__in=ids)
             old = preupdate_dependent(rows, update_fields=fields)
-            count = super()._update_rows(fields, values, ids)
+            count = super().update(**values)
             update_dependent(rows, update_fields=fields, old=old)
             return count
 
-    def _bulk_create(self, objs: list[M], batch_size: int | None) -> list[M]:
+    def delete(self) -> tuple[int, dict[str, int]]:
+        self._for_write = True
+        with self.model.checked("delete", self, self.db) as rows:
+            result = super(BaseQuerySet, rows).delete()
+        self._result_cache = None
+        return result
+
+    delete.alters_data = True  # type: ignore[attr-defined]
+    delete.queryset_only = True  # type: ignore[attr-defined]  # As in Django: `Note.objects.delete()` doesn't exist.
+
+    def bulk_create(self, objs: Iterable[M], *args: Any, **kwargs: Any) -> list[M]:
+        self._for_write = True
+        objs = list(objs)
+        with transaction.atomic(self.db), self.model.checked("add", objs, self.db):
+            created = self._bulk_create(objs, *args, **kwargs)
+            if created:
+                rows_written.send(self.model, using=self.db)
+            return created
+
+    def _bulk_create(self, objs: list[M], *args: Any, **kwargs: Any) -> list[M]:
+        """Do the work. Extend this instead of `bulk_create` if the rules need what you add."""
         for obj in objs:
             update_computedfields(obj)
-        objs = super()._bulk_create(objs, batch_size)
+        objs = super().bulk_create(objs, *args, **kwargs)
         if active_resolver.get_model_updates(self.model):
             rows = self.model._base_manager.using(self.db).filter(pk__in=[obj.pk for obj in objs])
             update_dependent(rows, update_local=False)
@@ -140,7 +108,7 @@ class BaseQuerySet[M: BaseModel](StampedQuerySet[M], WriteQuerySet[M]):
 BaseManager = models.Manager.from_queryset(BaseQuerySet)
 
 
-class UnscopedManager[M: BaseModel](BaseManager[M]):
+class UnscopedManager[M: models.Model](BaseManager[M]):
     """Every record, whoever the current user is. Django saves, deletes and checks links with it."""
 
     def get_queryset(self) -> BaseQuerySet[M]:
@@ -210,9 +178,9 @@ class BaseModel(
     @classmethod
     def checked(
         cls, permission: str, records: Iterable[models.Model], using: str, values: dict[str, Any] | None = None
-    ) -> AbstractContextManager[list[Any] | None]:
-        """Limit the write to the ids selected by `iam`, if it needed to check them."""
-        return nullcontext()
+    ) -> AbstractContextManager[Any]:
+        """Surround a write of many records, and yield those to write. `iam` asks the rules here."""
+        return nullcontext(records)
 
     def checked_call(self, permission: str) -> AbstractContextManager[None]:
         """Surround a method with `@permission_required`. `iam` replaces this too."""

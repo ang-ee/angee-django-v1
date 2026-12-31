@@ -13,15 +13,13 @@ from django.core.exceptions import EmptyResultSet, FullResultSet
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import BooleanField, Expression, Field, Model, Q
 from django.db.models.expressions import Col
-from django.db.models.options import Options
 from django.db.models.sql import Query
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.models.sql.datastructures import BaseTable, Join
 from django.db.models.sql.where import AND, WhereNode
 
-from angee.base import current_user
 from angee.base.models.base import BaseModelMetaclass
-from angee.iam.access import EVERY, access_of, either
+from angee.iam.access import EVERY, Access, current_access, either
 from angee.iam.cte import CTECompiler, CTEQuery, Sql
 
 type Table = BaseTable | Join
@@ -84,24 +82,15 @@ class PermissionCompiler(CTECompiler):
             return result
         return mask_column(self, node.target.name, record_of(node, self.query), result)
 
-    def get_default_columns(
-        self,
-        select_mask: dict[Any, Any],
-        start_alias: str | None = None,
-        opts: Options | None = None,
-        from_parent: type[Model] | None = None,
-    ) -> list[Col]:
-        # Django normally skips inherited columns when selecting a reverse child from its parent.
-        if from_parent and opts and masks_inherited_columns(from_parent, opts.model):
-            from_parent = None
-        return super().get_default_columns(select_mask, start_alias, opts, from_parent)
+    # `select_related` from a parent to its child reads the shared fields only once. But the child has a rule of its own
+    # for them, so here it reads them itself.
+
+    def get_default_columns(self, *args: Any, from_parent: type[Model] | None = None, **kwargs: Any) -> list[Col]:
+        return super().get_default_columns(*args, **kwargs)
 
     @classmethod
     def get_select_from_parent(cls, klass_info: dict[str, Any]) -> None:
-        for child in klass_info["related_klass_infos"]:
-            if child["from_parent"] and masks_inherited_columns(klass_info["model"], child["model"]):
-                child["from_parent"] = False  # The child selected its own inherited columns.
-        super().get_select_from_parent(klass_info)
+        """Nothing is left to take from the parent."""
 
 
 class PermissionQuery(CTEQuery):
@@ -178,13 +167,10 @@ def record_of(column: Col, query: Query) -> tuple[type[Model], str | None]:
 
 def may_view(name: str, record: tuple[type[Model], str | None]) -> WhereNode:
     """Return the condition for viewing a field of a record. It is empty if the user sees the field in every one."""
-    if current_user.in_sudo() or _in_rule.get():
-        return WhereNode()
-    user = current_user.get_current_user()
-    assert user is not None
     model, alias = record
-    hidden = access_of(user).hidden_fields(model)
-    return where(model, hidden[name], alias) if name in hidden else WhereNode()
+    if _in_rule.get() or name not in (hidden := current_access().hidden_fields(model)):
+        return WhereNode()
+    return where(model, hidden[name], alias)
 
 
 def mask_column(compiler: SQLCompiler, name: str, record: tuple[type[Model], str | None], value: Sql) -> Sql:
@@ -194,18 +180,6 @@ def mask_column(compiler: SQLCompiler, name: str, record: tuple[type[Model], str
     condition, condition_params = compile_or_constant(partial(compile_rule, compiler), visible)
     sql, params = value
     return f"CASE WHEN {condition or '1 = 1'} THEN {sql} END", (*condition_params, *params)
-
-
-def masks_inherited_columns(parent: type[Model], child: type[Model]) -> bool:
-    """Say whether each model must select and mask its own copy of the inherited columns."""
-    if parent is child or not issubclass(child, parent) or current_user.in_sudo():
-        return False
-    user = current_user.get_current_user()
-    assert user is not None
-    access = access_of(user)
-    hidden_fields = access.hidden_fields(parent).keys() | access.hidden_fields(child).keys()
-    # Even equal conditions can match different rows when the child has its own primary key.
-    return any(field.name in hidden_fields for field in parent._meta.concrete_fields)
 
 
 def compile_rule(compiler: SQLCompiler, condition: WhereNode) -> Sql:
@@ -226,11 +200,10 @@ def compile_or_constant(write: Callable[[Any], Sql], condition: Any) -> Sql:
 
 def viewable(table: Table) -> WhereNode:
     """Return the condition for the rows of a table in a query that the current user may view."""
-    user, model = current_user.get_current_user(), protected_models().get(table.table_name)
-    if current_user.in_sudo() or model is None:
+    model, access = protected_models().get(table.table_name), current_access()
+    if model is None or access.is_admin:
         return WhereNode()
-    assert user is not None  # Only a `sudo` can be without a user.
-    condition = viewable_links(model, user) if model._meta.auto_created else access_of(user).condition(model, "view")
+    condition = viewable_links(model, access) if model._meta.auto_created else access.condition(model, "view")
     return where(model, condition, table.table_alias)
 
 
@@ -242,12 +215,12 @@ def where(model: type[Model], condition: Q, alias: str | None) -> WhereNode:
     return node if alias in (None, table) else node.relabeled_clone({table: alias})
 
 
-def viewable_links(through: type[Model], user: current_user.User) -> Q:
+def viewable_links(through: type[Model], access: Access) -> Q:
     """Return the condition for the rows of a many-to-many table: both records must be viewable.
 
     A record of a child model may be viewable as that, although it isn't as its parent.
     """
-    condition, access = Q(), access_of(user)
+    condition = Q()
     for field in through._meta.fields:
         linked = [
             Q(**{f"{field.name}__in": access.subquery(model, "view")}) if rule != EVERY else EVERY

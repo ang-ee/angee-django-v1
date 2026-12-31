@@ -177,16 +177,16 @@ class Definition:
                     ways.append(way)
         return included, ways
 
-    def is_about_system(self, part: str) -> bool:
-        """Say whether a part of a permission is a role on the system, such as `system->editor`."""
-        relation = self.relations.get(part.partition("->")[0])
-        return relation is not None and relation.source is Source.SYSTEM
+    def is_link(self, part: str) -> bool:
+        """Say whether a part of a permission leads to another record: `folder->view`, but not `system->editor`."""
+        name, arrow, _ = part.partition("->")
+        return bool(arrow) and self.relations[name].source is Source.FIELD
 
     def given_by(self, relation: str) -> set[str]:
-        """Return the permissions that a relation is a way to get, such as `delete` for `owner`.
+        """Return the permissions that a relation gives: `delete` for `created_by`, in the rule for notes.
 
-        One that includes another of them is left out, because whoever has that one has it too. `add` is as well: it is
-        asked about the new record.
+        `created_by` gives `change` and `view` too, but whoever may `delete` has those anyway, so they are left out.
+        So is `add`, which is asked about the new record.
         """
         given = {
             permission
@@ -246,23 +246,23 @@ class Policy:
         return {model: definition for model, definition in found if model}
 
     @cached_property
-    def implied(self) -> dict[str, set[str]]:
-        """The roles implied directly by each role, in Role.implies and in Zed."""
-        implied = {role: others.copy() for role, others in self.role_links.items()}
+    def implies(self) -> dict[str, set[str]]:
+        """The roles that each role implies directly, by `Role.implies` or by a rule."""
+        implies = {role: others.copy() for role, others in self.role_links.items()}
         for definition in self.definitions.values():
             for relation in definition.relations.values():
                 for role in relation.implied_by:
-                    implied.setdefault(role, set()).add(f"{definition.name}#{relation.name}")
-        return implied
+                    implies.setdefault(role, set()).add(f"{definition.name}#{relation.name}")
+        return implies
 
-    def roles_for(self, role: str) -> set[str]:
+    def with_implied(self, role: str) -> set[str]:
         """Return this role and all those it implies, at any depth."""
         found: set[str] = set()
         rest = [role]
         while rest:
             if (name := rest.pop()) not in found:
                 found.add(name)
-                rest.extend(self.implied.get(name, ()))
+                rest.extend(self.implies.get(name, ()))
         return found
 
 

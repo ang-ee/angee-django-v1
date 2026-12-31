@@ -89,4 +89,4 @@ For a total of what the current user can see, use a queryset annotation. Calcula
 
 ## When Django changes
 
-Check `WriteQuerySet` against Django's `update()` and `delete()`. It uses `_for_write` for routing and clears `_result_cache` on the original queryset. For a checked update, `Query.clear_where()`, `reset_refcounts()` and `add_filter()` keep the annotations and replace the selection with the ids that passed the check.
+Check `BaseQuerySet` against Django's `update()` and `delete()`, which also set `_for_write` and clear `_result_cache`.
