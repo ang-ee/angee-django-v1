@@ -382,6 +382,29 @@ class PermissionTests(TestCase):
             self.assertNotEqual(updated[pks[0]], "Ranked")
             self.assertEqual([updated[pk] for pk in pks[1:]], ["Ranked", "Ranked", "Ranked"])
 
+            # Re-check after locking must hit the database again (not reuse `matching`'s cached result).
+            Note.objects.filter(pk__in=pks).update(title="Keep")
+            real_read = writes.WriteAuthorizer.read
+            mutated = False
+
+            def change_before_recheck(authorizer: Any, *args: Any, lock: bool = False, **kwargs: Any) -> Any:
+                nonlocal mutated
+                if lock and not mutated:
+                    mutated = True
+                    Note.unscoped.filter(pk=pks[1]).update(title="Concurrent")
+                return real_read(authorizer, *args, lock=lock, **kwargs)
+
+            qs_keep = (
+                Note.objects.filter(pk__in=pks, title="Keep")
+                .annotate(rn=Window(RowNumber(), order_by=F("pk").asc()))
+                .filter(rn__gte=2)
+            )
+            with mock.patch.object(writes.WriteAuthorizer, "read", change_before_recheck):
+                self.assertEqual(qs_keep.update(title="AfterLock"), 2)
+            after = dict(Note.objects.filter(pk__in=pks).values_list("pk", "title"))
+            self.assertEqual(after[pks[1]], "Concurrent")
+            self.assertEqual([after[pk] for pk in pks[2:]], ["AfterLock", "AfterLock"])
+
     @mock.patch("angee.iam.models.grant.MANY", 0)
     def test_grant_proxies_and_concrete_content_types(self) -> None:
         editor = Role.unscoped.get(name="notes/note#editor")

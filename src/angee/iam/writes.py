@@ -348,7 +348,7 @@ def checked(
             # Filtering `pk__in=ids` inside a window query would shrink the window frame and alter rankings.
             if matching.query.where.contains_over_clause:
                 locked = set(ids)
-                still = [pk for pk in matching if pk in locked]
+                still = [pk for pk in matching.all() if pk in locked]
             else:
                 still = list(matching.filter(pk__in=ids))
             # Update only the locked ids while keeping annotations for expressions such as `update(title=F("alias"))`.
