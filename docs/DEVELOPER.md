@@ -26,7 +26,7 @@ A queryset lives in the same file as its model.
 
 ## Imports
 
-- **All at the top of the file,** with two exceptions: `ready()` in `apps.py`, because the models must be loaded first, and `asgi.py`, because Django must load the apps first.
+- **All at the top of the file,** with two exceptions: functions in `apps.py`, because the models must be loaded first, and `asgi.py`, because Django must load the apps first. A library that only commands need is also loaded there, so that web processes do without it.
 - **No circles.** A circle means that one module does two jobs. Split it, for example into reading data and deciding what it means. Don't hide the circle in a function or behind `apps.get_model()`.
 
 ## What the linters enforce

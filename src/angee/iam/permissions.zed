@@ -1,8 +1,42 @@
-// Only admins see roles, rules and grants: what no rule allows is refused.
+// The system is above every record, and a role on it counts everywhere. Whoever is `admin` may do everything: every
+// permission of every model is also given by `system->admin`, without writing it.
+definition iam/system {
+    relation admin: iam/user | iam/group#member
+    relation editor: iam/user | iam/group#member
+    relation viewer: iam/user | iam/group#member | iam/system#editor
+}
 
-definition auth/user {
-    // The record itself: everyone may view their own user.
-    relation self: auth/user // id
-
+// Users see themselves, and may change nothing but their password.
+definition iam/user {
     permission view = self
+    permission change_password = self
+
+    // So that nobody gives themselves more, also if a project adds `permission change = self`.
+    permission change_is_active = nil
+    permission change_is_staff = nil
+    permission change_groups = nil
+    permission change_user_permissions = nil
+}
+
+definition iam/group {
+    relation user: iam/user
+
+    permission member = user
+    permission view = member
+}
+
+definition iam/role {
+    relation everyone: iam/user:*
+
+    permission view = everyone
+}
+
+// Whoever may `share` a record gives and takes the roles on it.
+definition iam/grant {
+    relation user: iam/user
+    relation record: any
+
+    permission view = user + record->share
+    permission add = record->share
+    permission delete = record->share
 }

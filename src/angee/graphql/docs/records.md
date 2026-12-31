@@ -53,6 +53,7 @@ A model uses the mixin, and its type the interface:
 ```python
 class Note(VersionedMixin, BaseModel, CommentableMixin): ...
 
+
 @model_type(models.Note)
 class Note(Commentable): ...
 ```

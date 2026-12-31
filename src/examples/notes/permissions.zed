@@ -1,24 +1,33 @@
-// A relation with one type reads the model field of that name.
-// One with several types is granted, by sharing the record.
+// Everyone may start a folder of their own. What is in a folder follows the folder.
+
+caveat notes/top(parent any) {
+    parent == null
+}
 
 definition notes/folder {
-    relation created_by: auth/user
+    relation created_by: iam/user
     relation parent: notes/folder
-    relation editor: auth/user | auth/group#member
-    relation viewer: auth/user | auth/group#member
+    relation top: iam/user:* with notes/top
+    relation viewer: iam/user | iam/group#member | iam/system#viewer
+    relation editor: iam/user | iam/group#member | iam/system#editor
 
-    permission delete = created_by + parent->delete
-    permission change = created_by + editor + parent->change
     permission view = change + viewer + parent->view
+    permission add = top + parent->change
+    permission change = delete + editor + parent->change
+    permission delete = created_by + parent->delete
+    permission share = delete
 }
 
 definition notes/note {
-    relation created_by: auth/user
+    relation created_by: iam/user
     relation folder: notes/folder
-    relation editor: auth/user | auth/group#member
-    relation viewer: auth/user | auth/group#member
+    relation viewer: iam/user | iam/group#member | iam/system#viewer
+    relation editor: iam/user | iam/group#member | iam/system#editor
 
-    permission delete = created_by + folder->delete
-    permission change = created_by + editor + folder->change
     permission view = change + viewer + folder->view
+    permission add = folder->change
+    permission change = delete + editor + folder->change
+    permission delete = created_by + folder->delete
+    permission share = delete
+    permission publish = folder->change
 }

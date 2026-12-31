@@ -1,6 +1,6 @@
 # angee.iam
 
-Users, roles, and who may do what. Each app writes its rules next to its models, and every query leaves out what the current user may not view. A user is a person or an agent: the same rules hold for both.
+Users, roles, and who may do what. Roles are given as in [Google Cloud IAM](https://docs.cloud.google.com/iam/docs/overview): a user or a group has a role on a record. Each model's rule decides what the role allows. Queries then leave out what the current user may not view, and a change that isn't allowed raises `PermissionDenied`. A user is a person or an agent: the same rules hold for both.
 
 ## An example
 
@@ -12,56 +12,75 @@ class Note(BaseModel):
     title = models.CharField(max_length=200)
 ```
 
-`permissions.zed`, in the same app, says who may do what:
+**The rule** says what gives access to a note. It is in `permissions.zed`, in the same app:
 
 ```
 definition notes/note {
-    relation created_by: auth/user
+    relation created_by: iam/user
     relation folder: notes/folder
-    relation viewer: auth/user | auth/group#member
+    relation viewer: iam/user | iam/group#member
+    relation editor: iam/user | iam/group#member
 
-    permission change = created_by + folder->change
     permission view = change + viewer + folder->view
+    permission add = folder->change
+    permission change = delete + editor + folder->change
+    permission delete = created_by + folder->delete
+    permission share = delete
 }
 ```
 
-A note may be viewed by whoever may change it, by the users and groups it is shared with, and by everyone who may view its folder.
+`created_by` and `folder` are fields of the note. `viewer` and `editor` are **roles**: they can be given to users and groups. So a note may be viewed by whoever may change it, by its viewers, and by everyone who may view its folder.
+
+**A grant** gives a role to someone:
+
+```python
+viewer = Role.objects.get(name="notes/note#viewer")
+
+note.grants.create(role=viewer, user=ann)  # this note
+Grant.objects.create(role=viewer, group=support)  # on the system: every note
+```
 
 Ordinary Django code then follows the rules:
 
 ```python
-Note.objects.all()                                  # the notes this user may view
-Note.objects.select_related("folder")               # a folder they may not view is None
+Note.objects.all()  # the notes this user may view
+Note.objects.select_related("folder")  # a folder they may not view is None
 Folder.objects.annotate(note_count=Count("notes"))  # counts only the notes they may view
 user.has_perm("notes.change_note", note)
+
+note.save()  # PermissionDenied, if they may not change it
 ```
+
+To try it, run `manage.py seed_notes` in a project with the [notes example](../../examples/notes/permissions.zed). It adds the users admin, alice and bob, with folders and notes that they share.
 
 ## The words
 
-| Word | Means | Lives in |
+| Word | Means | In Google Cloud |
 |---|---|---|
-| Permission | Something one may do: Django's `view`, `add`, `change` and `delete`, or a name of your own | The rule |
-| Relation | How a user, a group or another record is linked to this one, such as `created_by` or `viewer` | The rule |
-| [Rule](docs/rules.md) | The relations and permissions of one model | `permissions.zed`, then the `Rule` table |
-| [Grant](docs/roles.md#sharing-one-record) | One user or group holds a relation on one record | The `Grant` table |
-| [Role](docs/roles.md) | Permissions for every record of a model. The role `admin` may do everything | The `Role` table |
+| Permission | Something one may do: Django's `view`, `add`, `change` and `delete`, or a name of your own | Permission |
+| [Role](docs/roles.md) | What someone may do, such as `viewer`. The rule says which permissions it gives. A role can [imply others](docs/roles.md#roles-that-imply-others) | Role |
+| [Grant](docs/roles.md#grants) | A user or a group has a role on one record, or on the system | Role binding |
+| [System](docs/roles.md#the-system) | What is above every record. An admin of the system may do everything | Organization |
+| [Rule](docs/rules.md) | What gives access to the records of one model: their fields, their roles, and the records they belong to | Fixed: from organization to folder to project |
+
+A rule, with its roles, comes with the app, and an admin can edit it. Whoever may `share` a record gives the roles on it.
 
 ## The language
 
-The rules use a small part of [Zed](https://authzed.com/docs/spicedb/concepts/schema), the language of SpiceDB. There is no SpiceDB server: the rules become part of Django's own SQL. In SpiceDB's words, a rule is a definition and a grant is a relationship.
+The rules are written in [Zed](https://authzed.com/docs/spicedb/concepts/schema), the language of SpiceDB. There is no SpiceDB server: the rules become part of Django's own SQL.
 
 | | |
 |---|---|
-| Same as in Zed | `definition`, `relation`, `permission`, `+`, `&`, `->`, `nil`, `auth/group#member` |
-| Left out | `-`, `.any()`, `.all()`, caveats, expiry, and everyone as `user:*`. A permission may only depend on itself down a [tree](docs/rules.md#trees) |
-| Our own | The comment after a relation, which says [where it comes from](docs/rules.md#relations), and `any` for a `GenericForeignKey` |
+| Used | `definition`, `relation`, `permission`, `caveat`, `+`, `&`, `->`, `nil`, `self`, `iam/group#member`, `iam/user:*` |
+| Left out | `-`, `.any()`, `.all()` and expiry. A permission may only depend on itself down a [tree](docs/rules.md#trees) |
+| Our own meaning | A relation is [the model field of its name](docs/rules.md#relations), or a role. A role that names a system role is included in it. `any` stands for a record of any type |
 
-Whoever knows Zed can read these rules. But SpiceDB ignores comments, and with them our conditions, so the same file could give more access there.
+A comment is just a comment.
 
 ## Not there yet
 
-- **Changes aren't checked.** Whoever may view a record can also change and delete it, so this isn't ready for real data. Only `has_perm` answers for `add`, `change` and `delete`, and for `add` only once the record is saved.
-- **Rules** can't yet have permissions for single fields.
+- **In GraphQL,** a client can't ask what a user may do, and has no mutations for grants, roles and rules.
+- **Grants** don't expire, and have no conditions, such as a time or an IP address.
 - **Django's password reset** finds no user, because an anonymous visitor may not view any.
 
 ## Read more
@@ -69,7 +88,7 @@ Whoever knows Zed can read these rules. But SpiceDB ignores comments, and with t
 | | |
 |---|---|
 | [How permissions work](docs/permissions.md) | The whole of it on one page |
+| [Roles and grants](docs/roles.md) | The first admin, roles, groups, and sharing a record |
 | [Rules](docs/rules.md) | Writing `permissions.zed`, and editing rules in a running project |
-| [Users, roles and sharing](docs/roles.md) | The first admin, roles, groups, and sharing one record |
 | [Queries](docs/queries.md) | What is filtered, what isn't, why someone can't see a record, and the way [from the rule to the SQL](docs/queries.md#from-the-rule-to-the-sql) |
 | [The current user](docs/current-user.md) | On whose behalf code runs, also in commands and background work |

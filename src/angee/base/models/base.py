@@ -1,4 +1,5 @@
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any, ClassVar, Self, cast
 
 from computedfields.models import (
@@ -50,7 +51,10 @@ class BaseQuerySet[M: BaseModel](StampedQuerySet[M]):
         fields = {self.model._meta.get_field(name).name for name in values}
         if computed := fields & set(active_resolver.get_computedfields(self.model)):
             raise FieldError(f"Computed fields cannot be updated: {', '.join(sorted(computed))}.")
+        with self.model.checked("change", self, fields) as rows:
+            return rows._update_with_computed(fields, values)
 
+    def _update_with_computed(self, fields: set[str], values: dict[str, Any]) -> int:
         fields |= {field.name for field in self.model.auto_now_fields()}
         if active_resolver.get_local_mro(self.model, fields) or active_resolver.get_model_updates(self.model, fields):
             with transaction.atomic():
@@ -65,9 +69,21 @@ class BaseQuerySet[M: BaseModel](StampedQuerySet[M]):
             rows_written.send(self.model)
         return count
 
+    def delete(self) -> tuple[int, dict[str, int]]:
+        with self.model.checked("delete", self) as rows:
+            return super(BaseQuerySet, rows).delete()
+
+    delete.alters_data = True  # type: ignore[attr-defined]
+    delete.queryset_only = True  # type: ignore[attr-defined]  # As in Django: `Note.objects.delete()` doesn't exist.
+
     @transaction.atomic
     def bulk_create(self, objs: Iterable[M], *args: Any, **kwargs: Any) -> list[M]:
         objs = list(objs)
+        with self.model.checked("add", objs):
+            return self._bulk_create(objs, *args, **kwargs)
+
+    def _bulk_create(self, objs: list[M], *args: Any, **kwargs: Any) -> list[M]:
+        """Do the work. Extend this instead of `bulk_create` if the rules need what you add."""
         for obj in objs:
             update_computedfields(obj)
         objs = super().bulk_create(objs, *args, **kwargs)
@@ -148,6 +164,17 @@ class BaseModel(
 
     class Meta:
         abstract = True
+
+    @classmethod
+    def checked[R: Iterable[models.Model]](
+        cls, permission: str, records: R, fields: Collection[str] = ()
+    ) -> AbstractContextManager[R]:
+        """Surround a write of many records, and return those to write. `iam` replaces this, to ask who may do it."""
+        return nullcontext(records)
+
+    def checked_call(self, permission: str) -> AbstractContextManager[None]:
+        """Surround a method with `@permission_required`. `iam` replaces this too."""
+        return nullcontext()
 
     # The same as in Django. Only django-computedfields still accepts these without their names.
     def save(self, *, update_fields: Iterable[str] | None = None, **kwargs: Any) -> None:  # type: ignore[override]

@@ -2,39 +2,45 @@
 
 Each model has a rule that says who may do what. The rule becomes part of the database query, so a user only gets the records they may view, and can only change what the rule allows. This happens in Django's ORM, so it holds for GraphQL, for commands that run on someone's behalf, and for your own Python code.
 
-## The rule
+## Roles, grants and rules
+
+As in [Google Cloud IAM](https://docs.cloud.google.com/iam/docs/overview), a user or a group has a role on a record:
+
+- **A rule** says what gives access to the records of one model: their own fields, their roles, and the records they belong to.
+- **A role,** such as `viewer`, is in the rule, which says what it may do. A role can imply others.
+- **A grant** gives a role to a user or a group, on one record or on the whole [system](roles.md#the-system).
 
 ```
 definition notes/note {
-    relation created_by: auth/user
+    relation created_by: iam/user
     relation folder: notes/folder
-    relation viewer: auth/user | auth/group#member
-    relation unfiled: auth/group#member // the members group where folder = null
+    relation viewer: iam/user | iam/group#member
+    relation editor: iam/user | iam/group#member
 
     permission view = change + viewer + folder->view
-    permission add = folder->view + unfiled
-    permission change = created_by + folder->change
+    permission add = folder->change
+    permission change = delete + editor + folder->change
     permission delete = created_by + folder->delete
+    permission share = delete
     permission publish = folder->change
 
-    // fields: pinned
     permission change_pinned = folder->change
 }
 ```
 
-In words: you may change a note if you wrote it, or if you may change its folder. Publishing takes the right to change the folder, so having written the note isn't enough. What isn't written isn't allowed, except to admins and users whose role covers the model.
+In words: you may delete a note if you wrote it, or if you may delete its folder. You may change it if you may delete it, are its editor, or may change its folder. Publishing takes the right to change the folder, so having written the note isn't enough. What isn't written isn't allowed, except to admins of the system and users who have Django's permission for every note.
 
-[Rules](rules.md) explains how to write one.
+[Roles and grants](roles.md) and [Rules](rules.md) explain both sides.
 
 ### Why `view`, `add`, `change` and `delete`?
 
-They are Django's own words. Django creates these four permissions for every model, such as `notes.change_note`, and uses them in its admin and in `user.has_perm()`. A rule uses the same names, so `has_perm("notes.change_note", note)` asks the rule for `change`, and a [role](roles.md) can give the same permission for every note.
+They are Django's own words. Django creates these four permissions for every model, such as `notes.change_note`, and uses them in its admin and in `user.has_perm()`. A rule uses the same names, so `has_perm("notes.change_note", note)` asks the rule for `change`.
 
-So it is `view` and not `read`, `add` and not `create`, `change` and not `update` or `write`. For anything else, such as `publish`, choose a name of your own. If a role should give it for every note, also list `publish_note` in the model's `Meta.permissions`, so that Django creates it.
+So it is `view` and not `read`, `add` and not `create`, `change` and not `update` or `write`. For anything else, such as `publish`, choose a name of your own. If a group should have it for every note, also list `publish_note` in the model's `Meta.permissions`, so that Django creates it.
 
 ## What is known before the first query
 
-At the start of a request, the middleware reads everything that gives this user access: the rules, and their groups, roles, permissions and grants. For each model and permission, that leaves one of three answers:
+At the start of a request, the middleware reads everything that gives this user access: the rules, their groups, and the roles they have. For each model and permission, that leaves one of three answers:
 
 | Answer | Example | What happens |
 |---|---|---|
@@ -46,13 +52,11 @@ So `user.has_perm("notes.change_note")`, whether someone may change every note, 
 
 ## Viewing
 
-The filter is part of the query that reads the data. Ann has written some notes, and the notes 3 and 7 are shared with her. When she is the current user, `Note.objects.all()` gives the same notes as this:
+The filter is part of the query that reads the data. Ann has written some notes, and is a viewer of the notes 3 and 7. When she is the current user, `Note.objects.all()` gives the same notes as this:
 
 ```python
 Note.unscoped.filter(
-    Q(created_by=ann)
-    | Q(pk__in=[3, 7])
-    | Q(folder__in=Folder.objects.all())  # the folders Ann may view
+    Q(created_by=ann) | Q(pk__in=[3, 7]) | Q(folder__in=Folder.objects.all())  # the folders Ann may view
 )
 ```
 
@@ -60,63 +64,70 @@ When the answer isn't on the record itself, the query also looks at the records 
 
 The same filter applies wherever a table appears in a query: in joins, counts, totals and searches. [Queries](queries.md) has the details.
 
-Viewing works today. Everything from here up to and including "Sharing" is how it will work, and isn't checked yet.
-
 ## Adding, changing and deleting
 
-`save()`, `delete()`, `update()` and `bulk_create()` ask the rule themselves. Nobody has to remember a check:
+`save()`, `delete()`, `update()`, `bulk_create()` and `bulk_update()` ask the rule themselves. Nobody has to remember a check:
 
-| To | You need |
-|---|---|
-| Add a record | `add`, asked about the new record as it was saved |
-| Change it | `change` |
-| Delete it | `delete` |
-| Move it, for example to another folder | `delete` where it was, and `add` where it goes |
+| To | You need | Asked about the record as |
+|---|---|---|
+| Add a record | `add` | It was saved |
+| Change it | `change` | It was before |
+| Delete it | `delete` | It was before |
 
 The question and the change are one transaction. If the answer is no, `PermissionDenied` is raised and nothing is changed.
 
+- **A many-to-many field** belongs to the record that declares it. Adding a tag to a note, or a note to a tag, needs `change` on the note. A `through` model of your own has a rule of its own.
+- **What Django deletes or empties along with a record,** because of `on_delete`, isn't asked about. Whoever may delete a folder also deletes the notes in it.
+- **`unscoped` also shows hidden records,** but a change to them is checked all the same. Only `sudo` and admins skip the checks.
+
+### Fields that give access
+
+Some fields decide who may do what: `created_by` and `folder` are both relations in the rule for notes. Whoever may only `change` a note must not get more by changing these. So that takes one of two things:
+
+- `delete` on the record, because then they could also make a new one, or
+- everything that the field gives. With `folder->view`, `folder->change` and `folder->delete` in the rule, that is `view`, `change` and `delete`.
+
+If the field leads to a record, they also need `add` for the result. So moving a note to another folder takes the right to add notes there.
+
+If a field has [a permission of its own](#fields), such as `change_folder`, that one counts instead, together with `add`.
+
 ## Fields
 
-All fields follow `view` and `change`, unless a `// fields:` line says otherwise. It stands right above a permission, and lists the fields that need it:
+All fields follow `view` and `change`, unless the rule has a permission for that field. Its name is `change_` or `view_` and the field:
 
 ```
-permission view = change + viewer
-permission change = created_by + folder->change
-
-// fields: pinned, position
 permission change_pinned = folder->change
-
-// fields: private_remark
-permission view_private = change
+permission view_remark = change
 ```
 
-The permission's name begins with what it limits:
-
-| Name | Without it |
+| Name | Who doesn't have it |
 |---|---|
-| `change_…` | The fields can't be changed. Whoever may view the note still sees them |
-| `view_…` | The fields can't be seen, and not guessed by filtering or sorting either |
+| `change_pinned` | Can't change `pinned`, but still sees it. Whoever has it needs no `change` |
+| `view_remark` | Finds `remark` empty (`None`), and can't guess it by filtering, sorting or counting. They can't change it either |
 
-So whoever wrote a note may change its title, but only those who may change the folder can pin it. If one field in a `save()` isn't allowed, nothing is saved.
-
-Several names are separated by a comma, and a long list may take several `// fields:` lines. A permission without such a line, like `publish` above, is for a [method](#methods).
+So whoever wrote a note may change its title, but only those who may change the folder can pin it. If one field in a `save()` isn't allowed, nothing is saved. Saving a note whose `remark` you can't see leaves the remark as it is.
 
 ## Methods
 
 `@permission_required` on a model's method asks for the permission of the same name:
 
 ```python
+from angee.base.permissions import permission_required
+
+
 @permission_required
 @transition(status, source=Status.DRAFT, target=Status.PUBLISHED)
 def publish(self):
     """Show the note as finished."""
 ```
 
-`note.publish()` asks for `publish` on this note, on every call, whether it comes from GraphQL or from Python. For another permission, name it: `@permission_required("change")`. A permission that the rule doesn't have is an error.
+`note.publish()` asks for `publish` on this note, on every call, whether it comes from GraphQL or from Python. For another permission, name it: `@permission_required("change")`. `manage.py check` reports a permission that the rule doesn't have.
 
 Django's decorator of that name is for views. This one is for methods, where the model is already known. It says nothing about whether the method appears in GraphQL.
 
 While it runs, the method may write any field of its own record, also one this user can't change directly. It may also write records that nobody may add or change directly, such as a log. Everything else is checked as usual, and so is another method with `@permission_required` that it calls.
+
+A `@transition` only sets the status, and doesn't save. So the next `save()` of that record may write what the method changed.
 
 ## Many records
 
@@ -129,7 +140,7 @@ An `update()` or `delete()` only reaches the records this user may view.
 
 ## Sharing
 
-A grant gives a user or a group a relation on one record, such as `viewer`. Giving or removing one needs the record's `share` permission, and you can't give more than you have yourself. Whoever may `share` a record can also change its owner. See [Users, roles and sharing](roles.md).
+Sharing a record gives a user or a group a role on it. Giving or taking one needs the record's `share` permission. See [who may give a role](roles.md#who-may-give-a-role).
 
 ## When something changes
 

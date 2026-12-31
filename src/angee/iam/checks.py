@@ -2,17 +2,61 @@ from collections.abc import Sequence
 from typing import Any
 
 from django.apps import AppConfig
-from django.core.checks import CheckMessage, Error
+from django.core.checks import CheckMessage, Error, Warning
 from django.core.exceptions import ValidationError
+from django.db import DatabaseError, router
 
-from angee.iam import zed
-from angee.iam.management import shipped_rules
+from angee.base.current_user import sudo
+from angee.iam.management import shipped_policy
+from angee.iam.models import ZedCaveat, ZedDefinition
+from angee.iam.policy import SYSTEM, Policy, model_of
+from angee.iam.validation import useless_permissions, validate_policy
 
 
 def check_rule_files(app_configs: Sequence[AppConfig] | None, **kwargs: Any) -> list[CheckMessage]:
     """Find mistakes in `permissions.zed` before `migrate` changes anything."""
     try:
-        zed.validate_policy(zed.read_policy(shipped_rules().items()))
+        policy = shipped_policy()
+        validate_policy(policy)
     except ValidationError as error:
         return [Error(message, id="iam.E001") for message in error.messages]
-    return []
+    hint = "A permission named `change_` or `view_` and a field protects that field."
+    return [
+        Warning(
+            f"{name} does nothing. There is no field of that name, and nothing else uses it.", hint=hint, id="iam.W001"
+        )
+        for name in sorted(useless_permissions(policy))
+    ]
+
+
+@sudo
+def check_edited_rules(
+    app_configs: Sequence[AppConfig] | None, databases: Sequence[str], **kwargs: Any
+) -> list[CheckMessage]:
+    """Find rules that were edited in the database, and don't fit the models or the files any more."""
+    if any(message.is_serious() for message in check_rule_files(app_configs)):
+        return []
+    messages: list[CheckMessage] = []
+    for using in databases:
+        if not router.allow_migrate_model(using, ZedDefinition):
+            continue
+        try:
+            definitions, caveats = (
+                {row.name: row.parse() for row in model.unscoped.using(using).filter(is_edited=True)}
+                for model in (ZedDefinition, ZedCaveat)
+            )
+        except DatabaseError:  # This `migrate` makes the tables, or changes them.
+            continue
+        except (KeyError, TypeError, AttributeError) as error:
+            messages.append(
+                Error(f"An edited rule is damaged: {error!r}. Save it again with `zed.save`.", id="iam.E002")
+            )
+            continue
+        edited = Policy({name: rule for name, rule in definitions.items() if name == SYSTEM or model_of(name)}, caveats)
+        try:
+            validate_policy(shipped_policy() | edited)
+        except ValidationError as error:
+            names = ", ".join([*definitions, *caveats])
+            hint = f"These were edited in the database: {names}. Correct them with `zed.save`."
+            messages += (Error(message, hint=hint, id="iam.E002") for message in error.messages)
+    return messages

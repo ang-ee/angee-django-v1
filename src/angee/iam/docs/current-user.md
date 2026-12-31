@@ -16,12 +16,12 @@ The last one is on purpose. A forgotten user must not show everything, nor quiet
 Two of them run for each request, and the addons add them by themselves:
 
 1. `current_user_middleware`, in `base`, makes whoever is signed in the current user. It works without `iam` too, so `created_by` is always filled in.
-2. `access_middleware`, in `iam`, reads all that decides what they may do: the rules, and their groups, roles, permissions and grants. That takes up to six small queries, and none for an anonymous visitor.
+2. `access_middleware`, in `iam`, reads all that decides what they may do: the rules, their groups, and the roles they have. That takes a few small queries, and none for an anonymous visitor.
 
 After that, a question about a whole model needs no query, for any model and any permission:
 
 ```python
-user.has_perm("notes.change_note")        # may they change every note? No query
+user.has_perm("notes.change_note")  # may they change every note? No query
 user.has_perm("notes.change_note", note)  # no query if the answer is the same for every note, otherwise one
 ```
 

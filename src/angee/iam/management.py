@@ -1,54 +1,65 @@
-"""Copies the rules of every app to the `Rule` table after each `migrate`."""
+"""Copies the rules of every app to the database after each `migrate`."""
 
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from django.apps import AppConfig
 from django.apps import apps as global_apps
 from django.apps.registry import Apps
 from django.core.exceptions import ValidationError
 from django.db import DEFAULT_DB_ALIAS, router, transaction
-from django.db.models import F, Model
 
+from angee.base.current_user import sudo
 from angee.iam import zed
+from angee.iam.models import ZedCaveat, ZedDefinition
+from angee.iam.policy import Policy
 
 
-def shipped_rules() -> dict[str, str]:
-    """Return the rules in every app's `permissions.zed`, as {type: text}."""
-    shipped: dict[str, str] = {}
-    sources: dict[type[Model], Path] = {}
+def shipped_policy() -> Policy:
+    """Return the rules in every app's `permissions.zed`."""
+    shipped = Policy()
     for file in (Path(app.path, "permissions.zed") for app in global_apps.get_app_configs()):
-        for type, text in zed.split(file.read_text()) if file.exists() else ():
-            model = zed.model_of(type)
-            if not model:
-                raise ValidationError(f"{file}: there is no model for {type}.")
-            if model in sources:
-                raise ValidationError(f"{type} is defined twice, in {sources[model]} and {file}.")
-            shipped[type], sources[model] = text, file
+        try:
+            policy = zed.parse(file.read_text()) if file.exists() else Policy()
+        except ValidationError as error:
+            raise ValidationError(f"{file}: {error.message}") from None
+        if twice := {*shipped.definitions, *shipped.caveats} & {*policy.definitions, *policy.caveats}:
+            raise ValidationError(f"{file}: another app has {', '.join(sorted(twice))} already.")
+        shipped |= policy
     return shipped
 
 
-def load_rules(app_config: AppConfig, using: str = DEFAULT_DB_ALIAS, apps: Apps = global_apps, **kwargs: Any) -> None:
-    """Make the table match the files, except for rules that were edited in the table."""
+@sudo
+def load_rules(
+    app_config: AppConfig,
+    using: str = DEFAULT_DB_ALIAS,
+    apps: Apps = global_apps,
+    stdout: TextIO = sys.stdout,
+    **kwargs: Any,
+) -> None:
+    """Make the tables match the files, except for the rules that were edited there."""
     try:
-        Rule = apps.get_model("iam", "Rule")
-    except LookupError:
+        apps.get_model("iam", "ZedDefinition")
+    except LookupError:  # After `migrate iam zero`.
         return
-    if not router.allow_migrate_model(using, Rule):
+    if not router.allow_migrate_model(using, ZedDefinition):
         return
 
-    shipped = shipped_rules()
-    rules = Rule._base_manager.using(using)
+    shipped = shipped_policy()
     with transaction.atomic(using):
-        rules.filter(text=F("shipped_text")).exclude(type__in=shipped).delete()
-        existing = {rule.type: rule for rule in rules.all()}
-        new = [Rule(type=type, text=text) for type, text in shipped.items() if type not in existing]
-        changed = [rule for type, rule in existing.items() if rule.shipped_text != shipped.get(type, rule.shipped_text)]
-        for rule in changed:
-            if rule.text == rule.shipped_text:
-                rule.text = shipped[rule.type]
-        for rule in new + changed:
-            rule.shipped_text = shipped[rule.type]
-        rules.bulk_create(new)
-        rules.bulk_update(changed, ["text", "shipped_text"])
-        zed.validate_policy(zed.read_policy(rules.values_list("type", "text")))
+        changes = Policy()
+        for model, files, changed in (
+            (ZedDefinition, shipped.definitions, changes.definitions),
+            (ZedCaveat, shipped.caveats, changes.caveats),
+        ):
+            rows = model.unscoped.using(using)
+            rows.filter(is_edited=False).exclude(name__in=files).delete()
+            stored = {row.name: row for row in rows}
+            for name, rule in files.items():
+                row = stored.get(name)
+                if row is None or not row.is_edited and row.content != rule.as_json():
+                    changed[name] = rule
+                elif row.is_edited and row.content != rule.as_json():
+                    stdout.write(f"  {name} was edited here, so it stays as it is. The app's own version differs.\n")
+        ZedDefinition.unscoped.db_manager(using).write(changes, is_edited=False)

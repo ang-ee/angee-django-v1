@@ -4,17 +4,18 @@ from asgiref.sync import sync_to_async
 from django.apps import apps
 from django.contrib.auth import models as auth
 from django.contrib.auth.models import UserManager as DjangoUserManager
+from django.contrib.auth.signals import user_logged_in
 from django.contrib.contenttypes.models import ContentType
-from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db import models, transaction
+from django.db.models import Q
 
 from angee.base.current_user import sudo
 from angee.base.models import BaseModel, BaseQuerySet
-from angee.iam import zed
 from angee.iam.access import Access, access_of
-from angee.iam.models.grant import Grant
+from angee.iam.models.grant import Grant, GrantQuerySet
 from angee.iam.models.role import Role
-from angee.iam.models.rule import Rule
+from angee.iam.models.rule import ZedDefinition
+from angee.iam.policy import ADMIN
 
 BaseUserManager = DjangoUserManager.from_queryset(BaseQuerySet)
 
@@ -27,7 +28,7 @@ class UserManager(BaseUserManager["User"]):
     aget_by_natural_key = sudo(auth.UserManager.aget_by_natural_key)
 
     def with_perm(self, *args: Any, **kwargs: Any) -> NoReturn:
-        raise NotImplementedError("Rules, roles and grants give permissions too, which no single query can answer.")
+        raise NotImplementedError("Rules and roles give permissions too, which no single query can answer.")
 
     # Django passes `is_superuser`, which is no column here.
     def _create_user_object(self, *args: Any, is_superuser: bool = False, **kwargs: Any) -> User:
@@ -39,10 +40,10 @@ class UserManager(BaseUserManager["User"]):
     def create_superuser(
         self, username: str, email: str | None = None, password: str | None = None, **extra_fields: Any
     ) -> User:
-        """Create a user with the admin role. `manage.py createsuperuser` makes the first admin with it."""
+        """Create an admin of the system. `manage.py createsuperuser` makes the first admin with it."""
         user = super().create_superuser(username, email, password, **extra_fields)
-        role, _ = Role.objects.get_or_create(name="admin")
-        role.users.add(user)
+        role, _ = Role.objects.get_or_create(name=ADMIN)
+        Grant.objects.create(role=role, user=user)
         return user
 
     async def acreate_superuser(
@@ -52,41 +53,44 @@ class UserManager(BaseUserManager["User"]):
 
 
 class User(BaseModel, auth.AbstractUser):
+    # Django's own fields, but they lead to our proxies, so that the rules count for them too.
+    groups = models.ManyToManyField("iam.Group", blank=True, related_name="user_set", related_query_name="user")
+    user_permissions = models.ManyToManyField(
+        "iam.Permission", blank=True, related_name="user_set", related_query_name="user"
+    )
+
     objects = UserManager()  # type: ignore[assignment]
+
+    # Signing in may store the password again, with a newer hash. Nobody is signed in then.
+    check_password = sudo(auth.AbstractUser.check_password)
+    acheck_password = sudo(auth.AbstractUser.acheck_password)
 
     @property
     def is_superuser(self) -> bool:  # type: ignore[override]
-        """Whether they hold the admin role. This takes the place of Django's column."""
-        return "admin" in access_of(self).roles
+        """Whether they are an admin of the system. This takes the place of Django's column."""
+        return access_of(self).is_admin
 
-    def get_all_roles(self) -> QuerySet[Role]:
-        """Return their roles, also those of their groups. `roles` has only their own."""
-        # A subquery for each, because joining both would pair every user of a role with every one of its groups.
-        by_group = Role.objects.filter(groups__in=self.groups.all())
-        return Role.objects.filter(Q(pk__in=self.roles.all()) | Q(pk__in=by_group))
+    def get_all_grants(self) -> GrantQuerySet:
+        """Return what was granted to them, and to the groups they are in."""
+        grants: GrantQuerySet = Grant.objects.filter(Q(user=self) | Q(group__in=self.groups.all()))
+        return grants
 
     @sudo
     def read_access(self) -> Access:
         """Read all that decides what they may do, so that a question about a whole model needs no query."""
         groups = dict(self.groups.values_list("name", "pk"))
-        roles = dict(self.get_all_roles().values_list("name", "pk"))
-        own = Q(pk__in=self.user_permissions.all())
-        held = own | Q(group__in=groups.values()) | Q(roles__in=roles.values())
-        permissions = auth.Permission.objects.filter(held).values_list("content_type__app_label", "codename")
+        given = Q(pk__in=self.user_permissions.all()) | Q(group__in=groups.values())
+        permissions = auth.Permission.objects.filter(given).values_list("content_type__app_label", "codename")
         # Not `objects`: if there are many, they become a part of later queries, outside this `sudo`.
         grants = Grant.unscoped.filter(Q(user=self) | Q(group__in=groups.values()))
         ContentType.objects.get_for_models(*apps.get_models())  # Django remembers them.
         return Access(
-            policy={
-                model: definition
-                for type, definition in Rule.unscoped.policy().items()
-                if (model := zed.model_of(type))
-            },
+            policy=ZedDefinition.unscoped.policy(),
             users=[self.pk],
-            groups=groups,
-            roles=roles,
+            groups=set(groups),
             permissions={f"{app}.{codename}" for app, codename in permissions},
-            granted=grants.record_ids(),
+            roles=grants.by_role(),
+            implied=Role.unscoped.implied(),
         )
 
     # Django's own would ask `is_superuser` in async code, and that may need the database.
@@ -95,3 +99,9 @@ class User(BaseModel, auth.AbstractUser):
 
     async def ahas_module_perms(self, *args: Any, **kwargs: Any) -> bool:
         return await sync_to_async(self.has_module_perms)(*args, **kwargs)
+
+
+# When somebody signs in, nobody is signed in yet. Django connects its own function later, under the same name, and
+# because this one is there already, that does nothing.
+update_last_login = sudo(auth.update_last_login)
+user_logged_in.connect(update_last_login, dispatch_uid="update_last_login")

@@ -5,6 +5,7 @@ from django_fsm import transition
 from angee.base.choices import StateChoices, Tone
 from angee.base.fields import MarkdownField, StateField
 from angee.base.models import BaseModel, VersionedMixin
+from angee.base.permissions import permission_required
 from angee.tree.models import TreeMixin
 
 
@@ -49,6 +50,7 @@ class Note(VersionedMixin, BaseModel):
     def word_count(self) -> int:
         return len(self.body.split())
 
+    @permission_required
     @transition(status, source=Status.DRAFT, target=Status.PUBLISHED)
     def publish(self) -> None:
         """Show the note as finished."""

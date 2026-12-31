@@ -77,16 +77,23 @@ All but `TreeMixin` are in [`angee.base.models`](../src/angee/base/README.md).
 | v0 | v1 |
 |---|---|
 | `read`, `write`, `create` | `view`, `change`, `add` |
-| `owner: auth/user // rebac:field=owner` | `owner: auth/user`: one type means the field of that name |
-| `folder: notes/folder // rebac:field=parent` | `folder: notes/folder // parent` |
-| `admin: angee/role // rebac:const=admin` | Remove it: the role `admin` may do everything |
-| `editor: notes/role // rebac:const=editor` | `editor: iam/role#member // the editor role` |
+| `auth/user`, `auth/group` | `iam/user`, `iam/group` |
+| `owner: auth/user // rebac:field=owner` | `owner: iam/user`: a relation is the field of that name |
+| `folder: notes/folder // rebac:field=parent` | `parent: notes/folder` |
+| `reader: auth/user \| auth/group#member` | A [role](../src/angee/iam/docs/roles.md): `viewer: iam/user \| iam/group#member` |
+| `admin: angee/role // rebac:const=admin`, `admin->member` | Remove both: [`iam/system#admin`](../src/angee/iam/docs/roles.md#the-system) gives every permission |
+| `editor: notes/role // rebac:const=editor` | `editor: iam/user \| iam/group#member`, granted on the system, which means without a record |
+| `relation member: angee/role:admin#member \| auth/user` | `role.implies.add(other)`, or [name the system role](../src/angee/iam/docs/rules.md#the-system) in the relation |
 | `lineage: storage/folder // rebac:lineage={…}`, `lineage->viewer` | `parent: storage/folder`, and [`parent->view`](../src/angee/iam/docs/rules.md#trees) in `permission view` |
 | `permissions.extends.zed` | Not possible: a model has one rule. For a parent of any type, use [`relation parent: any`](../src/angee/iam/docs/rules.md#a-parent-of-any-type) |
-| `read__field`, `write__field`, `authenticated` | Not in v1 yet |
+| `viewer - banned` | There is no `-`. Say who may, with a [caveat](../src/angee/iam/docs/rules.md#caveats) |
+| `read__remark`, `write__pinned` | [`view_remark`, `change_pinned`](../src/angee/iam/docs/permissions.md#fields) |
+| `note.with_actor(user).has_access("write")` | `user.has_perm("notes.change_note", note)`. Not needed before a write, because [`save()` asks by itself](../src/angee/iam/docs/permissions.md#adding-changing-and-deleting) |
+| The same at the start of a method | [`@permission_required`](../src/angee/iam/docs/permissions.md#methods) |
+| `authenticated` | `everyone: iam/user:*` |
 | `with actor_context(user):`, `.with_actor(user)` | `with user_context(user):` |
 | `with system_context(reason=…):` | `with sudo():` |
-| `rebac_grantable`, `grant_record_access()` | `note.grants.create(relation="viewer", user=ann)` |
+| `rebac_grantable`, `grant_record_access()` | `note.grants.create(role=viewer, user=ann)` |
 
 More in [Rules](../src/angee/iam/docs/rules.md) and [The current user](../src/angee/iam/docs/current-user.md).
 
@@ -153,12 +160,12 @@ A client can write `@preview` on any mutation, to see what it would do.
 - **Public ids change,** because their prefix does. Links and ids saved elsewhere no longer work.
 - **`revision` becomes `version`.** Write `migrations.RenameField` by hand. `makemigrations` would drop the column and add a new one, because the field has another class.
 - **`path` is gone from trees.** Call `rebuild_ancestors(Folder)`, from `angee.tree.management`, after migrating. It fills `ancestors` from `parent`.
-- **`is_superuser` is no longer a column.** Give those users the role `admin`.
-- **Shares** are in v0's own tables. Create a grant for each.
+- **`is_superuser` is no longer a column.** Grant those users the role `iam/system#admin`.
+- **Shares** are in v0's own tables. Create a grant with a role for each.
 
 ## Not in v1 yet
 
-- **In `iam`:** checking changes. Only viewing is, so don't use it for real data.
+- **In `iam`:** grants that expire, and mutations for grants, roles and rules.
 - **In `graphql`:** `display_name`, and interfaces for any record.
 - **Fields:** `EncryptedField`, `ImplClassField`, `ColorField`, `FractionalRankField`.
 - **For models:** trash, merging and history, and a tree that stays in one drive or company.

@@ -11,7 +11,8 @@ Every queryset of a `BaseModel` leaves out what the [current user](current-user.
 | `Task.objects.annotate(n=Count("tags"))` | Counts only the tags they may view, also through a many-to-many link. With a `through` model of your own, its rule decides |
 | `folder.notes.all()`, `.prefetch_related("notes")` | The notes they may view |
 | `.aggregate()`, `Exists()`, subqueries, unions | The same |
-| `.update()`, `.delete()` | Reach only the records they may view. Whether they may change them [isn't checked yet](../README.md#not-there-yet) |
+| `.update()`, `.delete()` | Reach only the records they may view, and need `change` or `delete` on [each of them](permissions.md#adding-changing-and-deleting) |
+| `.filter(remark="…")`, `.order_by("remark")`, `.values("remark")` | Take the field as empty, where they [can't see it](permissions.md#fields) |
 
 Admins get everything, with no condition added.
 
@@ -21,16 +22,17 @@ The filter is worked out when the query runs, not when it is written. A queryset
 
 ## `objects` and `unscoped`
 
-`objects` is scoped to the current user: it leaves out what they may not view. `Note.unscoped` isn't, and gives every note. Django itself uses it to save, to delete and to check links, because hidden records are still there. Use it for work that must see everything, never to show something to a user. For a whole block of code, use [`sudo`](current-user.md) instead.
+`objects` is scoped to the current user: it leaves out what they may not view. `Note.unscoped` isn't, and gives every note. Django itself uses it to save, to delete and to check links, because hidden records are still there. Use it for work that must see everything, never to show something to a user. Changes made with it are checked as usual. For a whole block of code, use [`sudo`](current-user.md) instead.
 
 A manager of your own is filtered too, as long as its queryset extends `BaseQuerySet`.
 
-## What isn't filtered
+## What isn't filtered or checked
 
 - **`note.folder`, when it is loaded only then.** Django reads it with `unscoped`. Load it in the query with `select_related`, or ask `has_perm`. `prefetch_related("folder")` does the same; write `Prefetch("folder", Folder.objects.all())`. GraphQL already loads links through `objects`.
 - **`note.folder_id`.** The id of a hidden folder shows, though nothing else about it does.
-- **Django's own models,** such as `Group`, and others that don't extend `BaseModel`.
+- **Models that don't extend `BaseModel`,** such as Django's own `auth.Group`. Use `iam.Group` and `iam.Permission`, which are filtered.
 - **Raw SQL.**
+- **The table behind a many-to-many field,** when you write to it directly, as in `Note.tags.through.objects.create(…)`. Use `note.tags.add(…)`, which is checked.
 - **`@computed` fields.** Their value is stored once for everyone, so it is always calculated from all records.
 - **Uniqueness.** A duplicate of a hidden record is refused, which does tell that it exists.
 
@@ -42,22 +44,22 @@ A manager of your own is filtered too, as long as its queryset extends `BaseQuer
 
 ```python
 with sudo():
-    note = Note.objects.select_related("folder").get(pk=7)     # does it exist?
-    print(ann.is_active)                                       # a disabled account sees nothing
-    print(Rule.objects.get(type="notes/note").text)            # the table counts, not the file
-    print(Grant.objects.filter(user=ann))                      # shared with her. Look at her groups too
+    note = Note.objects.select_related("folder").get(pk=7)  # does it exist?
+    print(ann.is_active)  # a disabled account sees nothing
+    print(ZedDefinition.objects.get(name="notes/note").as_zed())  # the table counts, not the file
+    print(ann.get_all_grants())  # her roles, also through her groups
 
-ann.has_perm("notes.view_folder", note.folder)                 # ask the same of each link
+ann.has_perm("notes.view_folder", note.folder)  # ask the same of each link
 
 with user_context(ann):
-    print(Note.objects.filter(pk=note.pk).query)               # the parts of the rule that apply to Ann
+    print(Note.objects.filter(pk=note.pk).query)  # the parts of the rule that apply to Ann
 ```
 
-A part of the rule, such as `viewer` or `folder->view`, that is missing from the SQL doesn't apply to her: she has no such grant, group or role. If no part applies, printing the query raises Django's `EmptyResultSet`: Django knows that nothing can match, so there is no SQL to show. If the file is right and the table isn't, run `migrate`. If somebody edited the rule, set `rule.text = rule.shipped_text` and save it.
+A part of the rule, such as `viewer` or `folder->view`, that is missing from the SQL doesn't apply to her: she has no such role or group. If no part applies, printing the query raises Django's `EmptyResultSet`: Django knows that nothing can match, so there is no SQL to show. If the file is right and the table isn't, run `migrate`. If somebody edited the rule, [go back to the app's version](rules.md#editing-a-rule).
 
 ## From the rule to the SQL
 
-This section is for those who work on `iam` itself. It follows one query by Ann, who has written some notes and folders, and with whom nothing is shared:
+This section is for those who work on `iam` itself. It follows one query by Ann, who has written some notes and folders, and has no roles:
 
 ```python
 Note.objects.select_related("folder")
@@ -79,9 +81,9 @@ definition notes/note {
 
 ### 1. The rules and Ann's access are read
 
-The rules are in the `Rule` table. `load_rules` in `management.py` copies them there from every app's `permissions.zed` at the end of each `migrate`, as Django does with its own permissions.
+The rules are in [two tables](rules.md#rules-in-the-database). `load_rules` in `management.py` copies them there from every app's `permissions.zed` at the end of each `migrate`, as Django does with its own permissions. `zed.py` reads the files, with the parser [Lark](https://lark-parser.readthedocs.io). No request needs it: `ZedDefinition.unscoped.policy()` makes the objects in `policy.py` from the tables.
 
-When Ann's request starts, the middleware in `base` makes her the current user. The one in `iam` then calls `access_of(ann)`. Once per request, that reads the rules, and her groups, roles, permissions and grants, into an `Access` object.
+When Ann's request starts, the middleware in `base` makes her the current user. The one in `iam` then calls `access_of(ann)`. Once per request, that reads the rules, her groups, and her roles with all those they include, into an `Access` object.
 
 ### 2. The rule becomes a `Q`
 
@@ -92,7 +94,7 @@ When Ann's request starts, the middleware in `base` makes her the current user. 
 | `created_by` | `Q(created_by__in=[ann])` |
 | `folder->view` | `Q(folder__in=...)`, with the folders she may view |
 | `folder->change` | Left out: whoever may change a folder may also view it, so the line above covers it |
-| `viewer` | Left out: nothing is shared with her |
+| `viewer` | Left out: she isn't a viewer of any note |
 
 What is left is joined with "or". The folders she may view come from the folder's own rule, in the same way. For her, that is `Q(created_by__in=[ann])`.
 
@@ -132,5 +134,7 @@ These parts of Django aren't documented, so check this addon with every new vers
 | | Used to |
 |---|---|
 | `Query.join_class`, `where` and `alias_map` | Add the conditions |
-| `Query.get_compiler` | Write the `WITH` |
+| `Query.get_compiler`, `SQLCompiler.compile` and `Col` | Write the `WITH`, and leave out fields the user can't see |
+| `Model.save_base` | Ask the rule for every way to save one record |
+| `QuerySet(model, query)` and `select_for_update(of=…)` | Ask the rules about stored records, and lock them |
 | `connection.run_on_commit` and `atomic_blocks` | Notice that a change to someone's access was rolled back |

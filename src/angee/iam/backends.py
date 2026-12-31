@@ -22,7 +22,7 @@ class PermissionBackend(ModelBackend):
             model = apps.get_model(app, model_name)
         except LookupError:  # A permission with a name of its own, such as "notes.import".
             return obj is None and perm in access.permissions
-        if not isinstance(obj, model | None):
+        if not isinstance(obj, (model._meta.concrete_model or model) | None):  # A proxy has the rules of its original.
             return False
         if access.condition(model, permission) == EVERY:
             return True
