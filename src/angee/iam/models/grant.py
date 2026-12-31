@@ -14,7 +14,7 @@ from angee.base.models import BaseModel, BaseQuerySet, UnscopedManager
 from angee.iam.access import EVERY, NO_RULE, Ids
 from angee.iam.models.rule import ZedDefinition
 from angee.iam.policy import SYSTEM, model_of
-from angee.iam.writes import Writer
+from angee.iam.writes import WriteAuthorizer
 
 MANY = 100  # Beyond this for one role on one model, keep the ids in the database instead of repeating them.
 
@@ -100,58 +100,70 @@ class Grant(BaseModel):
         return f"{self.user or self.group}: {self.role}"
 
     def clean(self) -> None:
-        """Refuse a role on a record when it doesn't belong to that model."""
+        """Refuse a role on a record when it doesn't belong to that concrete model."""
         super().clean()
         if self.content_type:
-            # Every rule role implied by this role must belong to this record's model.
+            # Every rule role implied by this role must belong to this record's concrete model.
             roles = ZedDefinition.unscoped.db_manager(self._state.db).policy().with_implied(self.role.name)
             prefixes = {name.partition("#")[0] for name in roles if "#" in name}
             target = self.content_type.model_class()
-            if not prefixes or SYSTEM in prefixes or any(model_of(prefix) is not target for prefix in prefixes):
+            if (
+                not target
+                or target._meta.proxy
+                or not prefixes
+                or SYSTEM in prefixes
+                or any(model_of(prefix) is not target for prefix in prefixes)
+            ):
                 raise ValidationError({"role": "This role is for records of another model."})
 
     @classmethod
-    def check_write(cls, writer: Writer, ids: Collection[Any]) -> None:
-        """Refuse granting or revoking roles whose permissions this user doesn't already hold, batched by model."""
-        if not ids:
+    def check_write(cls, authorizer: WriteAuthorizer, ids: Collection[Any], action: str) -> None:
+        """Enforce non-escalation on delegation (`add` / `change`), batched by model.
+
+        Revocation (`delete`) is governed separately by `iam/grant`'s `delete` permission (`record->share`).
+        """
+        if not ids or action == "delete":
             return
-        rows = cls._base_manager.using(writer.using).filter(pk__in=ids).order_by()
+        rows = cls._base_manager.using(authorizer.using).filter(pk__in=ids).order_by()
         grants = list(rows.values_list("role__name", "content_type_id", "object_id"))
         needed_by_model: dict[type[models.Model], dict[Any, set[str]]] = defaultdict(lambda: defaultdict(set))
         for role_name, content_type_id, object_id in grants:
-            rule_roles = {name for name in writer.access.policy.with_implied(role_name) if "#" in name}
+            rule_roles = {name for name in authorizer.access.policy.with_implied(role_name) if "#" in name}
             if content_type_id is None:
-                cls._check_system_delegation(writer, rule_roles)
+                cls._check_system_delegation(authorizer, rule_roles)
                 continue
-            target = ContentType.objects.db_manager(writer.using).get_for_id(content_type_id).model_class()
-            if not target:
+            target = ContentType.objects.db_manager(authorizer.using).get_for_id(content_type_id).model_class()
+            if not target or target._meta.proxy:
                 raise PermissionDenied("You may not grant a role on this record.")
-            target = target._meta.concrete_model or target
-            definition = writer.access.policy.by_model.get(target, NO_RULE)
+            if not rule_roles:
+                raise PermissionDenied("This role is not for records of this model.")
+            definition = authorizer.access.policy.by_model.get(target, NO_RULE)
             for role in rule_roles:
                 prefix, _, _ = role.partition("#")
                 if prefix == SYSTEM or model_of(prefix) is not target:
                     raise PermissionDenied("This role is not for records of this model.")
-                if not writer.access.holds_role(target, object_id, role):
+                if not authorizer.access.holds_role(target, object_id, role):
                     needed_by_model[target][object_id] |= definition.given_by_roles({role})
 
         for target, by_id in needed_by_model.items():
             permissions = set().union(*by_id.values())
             if not permissions:
                 continue
-            questions = {perm: writer.access.condition(target, perm) for perm in permissions}
-            found = Writer(writer.access, target, writer.using).read(list(by_id), **questions)
+            questions = {perm: authorizer.access.condition(target, perm) for perm in permissions}
+            found = WriteAuthorizer(authorizer.access, target, authorizer.using).read(list(by_id), **questions)
             if not all(found.get(pk, {}).get(perm) for pk, needed in by_id.items() for perm in needed):
                 raise PermissionDenied("You may only grant roles whose permissions you already hold.")
 
     @classmethod
-    def _check_system_delegation(cls, writer: Writer, rule_roles: set[str]) -> None:
+    def _check_system_delegation(cls, authorizer: WriteAuthorizer, rule_roles: set[str]) -> None:
+        if not rule_roles:
+            raise PermissionDenied("You may only grant roles whose permissions you already hold.")
         for role in rule_roles:
-            if (None, role) in writer.access.roles:
+            if (None, role) in authorizer.access.roles:
                 continue
             prefix, _, _ = role.partition("#")
             target = None if prefix == SYSTEM else model_of(prefix)
-            definition = writer.access.policy.by_model.get(target) if target else None
+            definition = authorizer.access.policy.by_model.get(target) if target else None
             needed = definition.given_by_roles({role}) if definition else set()
-            if not target or not needed or any(writer.access.condition(target, perm) != EVERY for perm in needed):
+            if not target or not needed or any(authorizer.access.condition(target, perm) != EVERY for perm in needed):
                 raise PermissionDenied("You may only grant roles whose permissions you already hold.")

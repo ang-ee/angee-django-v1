@@ -52,7 +52,7 @@ MANY = 100  # `(a + b) & (c + d) & …` doubles with every bracket.
 
 
 @v_args(inline=True)
-class Reader(Transformer):
+class ZedTransformer(Transformer):
     """Makes the objects of `policy` from what the grammar has found."""
 
     TYPE = EVERYONE = ANY = NAME = SIGN = str
@@ -141,13 +141,13 @@ def by_name[T: (Definition, Caveat)](items: Iterable[T]) -> dict[str, T]:
     return found
 
 
-READER = Lark(GRAMMAR, parser="lalr", transformer=Reader())
+PARSER = Lark(GRAMMAR, parser="lalr", transformer=ZedTransformer())
 
 
 def parse(text: str) -> Policy:
     """Return the definitions and caveats in a text."""
     try:
-        policy: Policy = READER.parse(text)  # type: ignore[assignment]
+        policy: Policy = PARSER.parse(text)  # type: ignore[assignment]
     except UnexpectedInput as error:
         rest = "".join(text.splitlines()[error.line - 1 : error.line])[error.column - 1 :]
         raise ValidationError(f"Line {error.line} can't be read from here on: {rest or 'the end'}") from None

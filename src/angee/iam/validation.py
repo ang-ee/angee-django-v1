@@ -59,6 +59,18 @@ def validate_policy(policy: Policy) -> None:
             if permission not in definition.permissions:
                 raise ValidationError(f"{name} has no permission {permission}, which the method {method} asks for.")
 
+    used = referenced_permissions(policy)
+    for model, definition in policy.by_model.items():
+        concrete = {field.name for field in model._meta.concrete_fields}
+        methods = set(asked_by_methods(model).values())
+        for permission in sorted(definition.permissions.keys() - used - methods):
+            verb, _, field = permission.partition("_")
+            if verb == "view" and field in concrete:
+                raise ValidationError(
+                    f"{definition.name}: {permission} is not supported; field-level view masking was removed. "
+                    "Move sensitive fields to a related OneToOneField model with its own `view` rule."
+                )
+
     permissions = [(definition, name) for definition in policy.definitions.values() for name in definition.permissions]
     refuse_loops({f"{rule.name}#{name}": names_in(rule, name) for rule, name in permissions})
     refuse_loops({f"{rule.name}#{name}": asked_of_parents(policy, rule, name) for rule, name in permissions})
@@ -147,8 +159,8 @@ def asked_by_methods(model: type[Model]) -> dict[str, str]:
     }
 
 
-def useless_permissions(policy: Policy) -> Iterable[str]:
-    """Return those that look like the protection of a field, such as "notes/note: change_titel", but do nothing."""
+def referenced_permissions(policy: Policy) -> set[str]:
+    """Return every permission name referenced by another permission in `policy`."""
     parts = {
         part
         for rule in policy.definitions.values()
@@ -156,7 +168,12 @@ def useless_permissions(policy: Policy) -> Iterable[str]:
         for way in ways
         for part in way
     }
-    used = {part.rpartition("->")[2] for part in parts}
+    return {part.rpartition("->")[2] for part in parts}
+
+
+def useless_permissions(policy: Policy) -> Iterable[str]:
+    """Return those that look like the protection of a field, such as "notes/note: change_titel", but do nothing."""
+    used = referenced_permissions(policy)
     for model, definition in policy.by_model.items():
         fields = {field.name for field in model._meta.get_fields()}
         for permission in definition.permissions.keys() - used - set(asked_by_methods(model).values()):
@@ -206,7 +223,7 @@ def names_in(definition: Definition, permission: str) -> set[str]:
 
 
 def asked_of_parents(policy: Policy, definition: Definition, permission: str) -> set[str]:
-    """Return the permissions that `Access.evaluate` needs before this one. It goes the same way."""
+    """Return the permissions that `UserAccess.evaluate` needs before this one. It goes the same way."""
     needed: set[str] = set()
     rest, model = [permission], model_of(definition.name)
     while rest and model:

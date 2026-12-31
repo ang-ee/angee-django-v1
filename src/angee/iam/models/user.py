@@ -1,3 +1,4 @@
+from collections import defaultdict
 from typing import Any, NoReturn
 
 from asgiref.sync import sync_to_async
@@ -11,7 +12,7 @@ from django.db.models import Q
 
 from angee.base.current_user import sudo
 from angee.base.models import BaseModel, BaseQuerySet
-from angee.iam.access import NOBODY, Access, access_of
+from angee.iam.access import NO_ACCESS, Ids, UserAccess, access_of
 from angee.iam.models.grant import Grant, GrantQuerySet
 from angee.iam.models.role import Role
 from angee.iam.models.rule import ZedDefinition
@@ -76,13 +77,13 @@ class User(BaseModel, auth.AbstractUser):
         return grants
 
     @sudo
-    def read_access(self) -> Access:
+    def read_access(self) -> UserAccess:
         """Read all that decides what they may do, so that a question about a whole model needs no query."""
         # The request's user may have been disabled or deleted since it was loaded.
         active = type(self)._base_manager.filter(pk=self.pk, is_active=True)
         memberships = active.values_list("groups__name", "groups__pk")
         if not memberships:
-            return NOBODY
+            return NO_ACCESS
         groups = {name: pk for name, pk in memberships if pk is not None}
         given = Q(pk__in=self.user_permissions.values("pk")) | Q(group__in=groups.values())
         permissions = (
@@ -91,12 +92,17 @@ class User(BaseModel, auth.AbstractUser):
         # Not `objects`: if there are many, they become a part of later queries, outside this `sudo`.
         grants = Grant.unscoped.filter(Q(user=self) | Q(group__in=groups.values()))
         ContentType.objects.get_for_models(*apps.get_models())  # Django remembers them.
-        return Access(
-            policy=ZedDefinition.unscoped.policy(),
+        policy = ZedDefinition.unscoped.policy()
+        roles: dict[tuple[int | None, str], list[Ids]] = defaultdict(list)
+        for (kind, role), records in grants.by_role().items():
+            for name in policy.with_implied(role):
+                roles[kind, name] += records
+        return UserAccess(
+            policy=policy,
             users=[self.pk],
             groups=set(groups),
             permissions={f"{app}.{codename}" for app, codename in permissions},
-            roles=grants.by_role(),
+            roles=dict(roles),
         )
 
     # Django's own would ask `is_superuser` in async code, and that may need the database.

@@ -9,6 +9,7 @@ from django.db.models import Model
 from angee.base import current_user
 from angee.iam.access import EVERY, access_of
 from angee.iam.models import User
+from angee.iam.policy import concrete_model
 
 
 class PermissionBackend(ModelBackend):
@@ -22,7 +23,7 @@ class PermissionBackend(ModelBackend):
             model = apps.get_model(app, model_name)
         except LookupError:  # A permission with a name of its own, such as "notes.import".
             return obj is None and perm in access.permissions
-        if not isinstance(obj, (model._meta.concrete_model or model) | None):  # A proxy has the rules of its original.
+        if not isinstance(obj, concrete_model(model) | None):  # A proxy has the rules of its original.
             return False
         if access.condition(model, permission) == EVERY:
             return True

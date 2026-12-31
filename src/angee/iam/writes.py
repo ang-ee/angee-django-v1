@@ -12,19 +12,22 @@ from operator import and_
 from typing import Any
 
 from computedfields.resolver import active_resolver
+from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core.exceptions import PermissionDenied
 from django.db import router, transaction
 from django.db.models import BooleanField, ExpressionWrapper, Model, Q, QuerySet
+from django.db.models.expressions import DatabaseDefault
 from django.db.models.signals import m2m_changed
 from django.dispatch import receiver
 
 from angee.base import current_user
 from angee.base.fields import CurrentUserField
 from angee.base.models.stamped import auto_now_fields
-from angee.iam.access import EVERY, NO_RULE, Access, current_access, either
+from angee.iam.access import EVERY, NO_RULE, UserAccess, current_access, either
 from angee.iam.cte import CTEQuery
-from angee.iam.policy import USER, Source
+from angee.iam.policy import USER, Source, concrete_model
+from angee.iam.query import protected_models
 
 # The records whose method with `@permission_required` is running, as (model, id).
 _in_method: ContextVar[frozenset[tuple[type[Model], Any]]] = ContextVar("in_method", default=frozenset())
@@ -32,15 +35,15 @@ _in_method: ContextVar[frozenset[tuple[type[Model], Any]]] = ContextVar("in_meth
 
 def in_method(record: Model) -> AbstractContextManager[Any]:
     """Let the block write any field of a record, and records that nobody may write directly."""
-    return _in_method.set(_in_method.get() | {(record._meta.concrete_model or type(record), record.pk)})
+    return _in_method.set(_in_method.get() | {(concrete_model(type(record)), record.pk)})
 
 
-class Writer:
-    """What the current user may write to one model."""
+class WriteAuthorizer:
+    """Checks permissions before and after writes to one model."""
 
-    def __init__(self, access: Access, model: type[Model], using: str) -> None:
+    def __init__(self, access: UserAccess, model: type[Model], using: str) -> None:
         self.access, self.using = access, using
-        self.model: type[Model] = model._meta.concrete_model or model
+        self.model: type[Model] = concrete_model(model)
         self.rule = access.policy.by_model.get(self.model, NO_RULE)
         # The fields that give access to users or lead to the records that do, with the name of their relation.
         self.links: dict[str, str] = {}
@@ -104,24 +107,38 @@ class Writer:
             raise PermissionDenied(f"You may not change the {name} of this {options.verbose_name}.")
         raise PermissionDenied(f"You may not {permission.replace('_', ' ')} this {options.verbose_name}.")
 
-    def check_model_write(self, ids: Collection[Any]) -> None:
-        """Run any model-specific permission checks declared via `check_write`."""
+    def check_model_write(self, ids: Collection[Any], action: str) -> None:
+        """Run any model-specific write-authorization check declared via `check_write`."""
         if ids and (check := getattr(self.model, "check_write", None)):
-            check(self, ids)
+            check(self, ids, action)
 
-    def saving_parents(self, record: Model) -> Iterator[AbstractContextManager[None]]:
-        """Yield the checks for parents that a new child takes over, as in `Doc(page_ptr=page)` with a stored page.
+    def saving_parents(
+        self, record: Model, raw: bool = False, fields: Collection[str] | None = None
+    ) -> Iterator[AbstractContextManager[None]]:
+        """Yield checks for parent records that a child takes over, matching Django's `Model._save_parents`.
 
-        Otherwise the child's rule decides about the parent's fields. But it can't give away somebody else's page.
+        Otherwise the child's rule decides about the parent's fields. But a child can't take over somebody else's
+        existing parent record.
         """
-        parents = self.model._meta.all_parents
-        if not parents or self.read([] if record.pk is None else [record.pk]):
+        if raw or not self.model._meta.parents:
             return
-        for parent in parents:
-            above = Writer(self.access, parent, self.using)
-            id = parent._meta.pk.value_from_object(record)
-            if id is not None and above.read([id]):
-                yield above.saving(lambda id=id: [id])
+        targets = parent_targets(self.model, record)
+        owned: dict[str, Any] | None = None
+        if record.pk is not None:
+            owned = (
+                self.model._base_manager.using(self.using)
+                .filter(pk=record.pk)
+                .values(*(path for _, path in targets.values()))
+                .first()
+            )
+        for parent, (pk, path) in targets.items():
+            if pk is None or owned is not None and owned[path] == pk:
+                continue
+            above = WriteAuthorizer(self.access, parent, self.using)
+            if above.read([pk]):
+                if not above.is_free("change"):
+                    above.require("change", [pk])
+                yield above.saving(lambda id=pk: [id], fields)
 
     @contextmanager
     def saving(
@@ -129,6 +146,7 @@ class Writer:
         ids: Callable[[], Collection[Any]],
         fields: Collection[str] | None = None,
         by_method: Collection[str] = (),
+        records: Collection[Model] = (),
     ) -> Iterator[None]:
         """Ask for `change` on the stored records before a write, and for `add` on the new ones after it.
 
@@ -145,28 +163,49 @@ class Writer:
         needs_change = not own_permission and not by_method
         compared = separate if needs_change else written
 
+        # Capture untouched `db_default` sentinels before Django's save replaces them with database values.
+        db_defaults: dict[int, set[str]] = {}
+        for record in records:
+            defaults = getattr(record, "_defaults_at_init", {})
+            untouched = {
+                name
+                for name in own_permission - by_method
+                if isinstance(defaults.get(name), DatabaseDefault)
+                and isinstance(record.__dict__.get(self.model._meta.get_field(name).attname), DatabaseDefault)
+            }
+            if untouched:
+                db_defaults[id(record)] = untouched
+
         change = EVERY if self.is_free("change") else self.condition("change")
         before = self.read(self.to_ask(ids()), compared, lock=True, may_change=change, **may_change)
         if needs_change and not all(old["may_change"] for old in before.values()):
             self.refuse("change")
-        self.check_model_write(list(before))
         yield
         saved = ids()
         if None in saved:  # The database didn't say which records it made, so there is nothing to ask about.
             self.refuse("add")
         to_check = self.to_ask(saved)
         if not compared and before.keys() == set(saved):  # There is nothing else to ask.
-            self.check_model_write(to_check)
+            self.check_model_write(to_check, "change")
             return
+        records_by_pk = {record.pk: record for record in records if record.pk is not None}
+        added: list[Any] = []
+        changed_ids: list[Any] = []
         add = EVERY if self.is_free("add") else self.condition("add")
-        for id, new in self.read(to_check, compared, may_add=add, **may_change).items():
-            if not (old := before.get(id)):
+        for pk, new in self.read(to_check, compared, may_add=add, **may_change).items():
+            if not (old := before.get(pk)):
+                added.append(pk)
                 if not new["may_add"]:
                     self.refuse("add")
+                record = records_by_pk.get(pk)
+                untouched = db_defaults.get(id(record), ()) if record is not None else ()
                 for name in sorted(own_permission - by_method):
-                    if not new[f"may_change_{name}"] and not is_default_on_create(self.model, name, new[name]):
+                    if not new[f"may_change_{name}"] and not is_default_on_create(
+                        self.model, name, new[name], record, untouched
+                    ):
                         self.refuse("change", name)
                 continue
+            changed_ids.append(pk)
             changed = {name for name in compared if old[name] != new[name]} - by_method
             enough = "may_change", *(f"may_change_{name}" for name in own_permission)
             if not changed and not by_method and not any(old[answer] for answer in enough):
@@ -176,29 +215,63 @@ class Writer:
                     self.refuse("change", name)
                 if self.leads_to_record(name) and not new["may_add"]:
                     self.refuse("add")
-        self.check_model_write(to_check)
+        self.check_model_write(added, "add")
+        self.check_model_write(changed_ids, "change")
 
 
-def writer_for(model: type[Model], using: str | None = None) -> Writer | None:
+def parent_targets(model: type[Model], record: Model) -> dict[type[Model], tuple[Any, str]]:
+    """Return `{parent: (target_pk, db_path)}` matching Django's `Model._save_parents`."""
+    pks: dict[type[Model], Any] = {}
+    paths: dict[type[Model], str] = {}
+
+    def walk(cls: type[Model], prefix: str) -> None:
+        for parent, field in cls._meta.parents.items():
+            if field is None:
+                continue
+            pk = pks.get(parent)
+            if pk is None:
+                pk = getattr(record, parent._meta.pk.attname)
+            if pk is None:
+                pk = pks.get(cls) if field is cls._meta.pk else getattr(record, field.attname)
+            if pk is None:
+                pk = getattr(record, field.attname)
+            path = f"{prefix}{field.attname}"
+            if parent not in pks:
+                pks[parent] = pk
+                paths[parent] = path
+                walk(parent, f"{prefix}{field.name}__")
+            elif pks[parent] is None and pk is not None:
+                pks[parent] = pk
+
+    walk(model, "")
+    return {parent: (pks[parent], paths[parent]) for parent in pks}
+
+
+def authorizer_for(model: type[Model], using: str | None = None) -> WriteAuthorizer | None:
     """Return what limits the writes of the current user, or None if nothing does."""
     access = current_access()
     if access.is_admin:
         return None
-    return Writer(access.before_writing(model), model, using or router.db_for_write(model))
+    return WriteAuthorizer(access.before_writing(model), model, using or router.db_for_write(model))
 
 
 @contextmanager
 def checked_save(
-    record: Model, using: str, fields: Collection[str] | None, by_method: Collection[str]
+    record: Model,
+    using: str,
+    fields: Collection[str] | None,
+    by_method: Collection[str],
+    *,
+    raw: bool = False,
 ) -> Iterator[None]:
     """Check one save on the database Django chose for it."""
-    if not (writer := writer_for(type(record), using)):
+    if not (authorizer := authorizer_for(type(record), using)):
         yield
         return
     with transaction.atomic(using), ExitStack() as checks:
-        for parent in writer.saving_parents(record):
+        for parent in authorizer.saving_parents(record, raw=raw, fields=fields):
             checks.enter_context(parent)
-        checks.enter_context(writer.saving(lambda: [record.pk], fields, by_method))
+        checks.enter_context(authorizer.saving(lambda: [record.pk], fields, by_method, [record]))
         yield
 
 
@@ -209,16 +282,29 @@ def written_fields(model: type[Model], names: Collection[str] | None) -> set[str
     return {field.name for field in fields if names is None or field.name in names or field.attname in names}
 
 
-def is_default_on_create(model: type[Model], name: str, value: Any) -> bool:
+def is_default_on_create(
+    model: type[Model],
+    name: str,
+    value: Any,
+    record: Model | None = None,
+    untouched_db_defaults: Collection[str] = (),
+) -> bool:
     """Say whether a new record's field holds its untouched default, without running any callables."""
     field: Any = model._meta.get_field(name)
     if isinstance(field, CurrentUserField):
         user = current_user.get_signed_in_user()
         return bool(value == (user.pk if user else None))
-    if getattr(field, "auto_now_add", False):
+    if getattr(field, "auto_now_add", False) or name in untouched_db_defaults:
         return True
+    if record is not None and name in (defaults := getattr(record, "_defaults_at_init", {})):
+        initial = defaults[name]
+        return bool(value == (initial.pk if isinstance(initial, Model) else initial))
     if field.has_default() and callable(field.default):
-        return not field.editable
+        if field.default is dict:
+            return bool(value == {})
+        if field.default is list:
+            return bool(value == [])
+        return False
     default = field.get_default()
     return bool(value == (default.pk if isinstance(default, Model) else default))
 
@@ -228,12 +314,13 @@ def checked(
     model: type[Model], permission: str, records: Iterable[Model], using: str, values: dict[str, Any] | None = None
 ) -> Iterator[Any]:
     """Surround a write of many records, and yield those to write. One refusal stops all of it."""
-    if not (writer := writer_for(model, using)):
+    if not (authorizer := authorizer_for(model, using)):
         yield records
         return
     if permission == "add":
-        with writer.saving(lambda: [record.pk for record in records]):
-            yield records
+        batch = list(records)
+        with authorizer.saving(lambda: [record.pk for record in batch], records=batch):
+            yield batch
         return
     assert isinstance(records, QuerySet)
     records._not_support_combined_queries("delete" if permission == "delete" else "update")
@@ -245,20 +332,25 @@ def checked(
         matching = records.order_by().values_list("pk", flat=True)
         ids = list(matching)
         if permission == "delete":
-            to_delete = writer.to_ask(ids)
-            if not writer.is_free("delete"):
-                writer.require("delete", to_delete)
-            writer.check_model_write(to_delete)
+            to_delete = authorizer.to_ask(ids)
+            if not authorizer.is_free("delete"):
+                authorizer.require("delete", to_delete)
+            authorizer.check_model_write(to_delete, "delete")
             with current_user.sudo():  # Django also deletes or empties what depends on them.
                 yield model._base_manager.using(using).filter(pk__in=ids)
             return
         assert values is not None
         for name in values:
             if model._meta.get_field(name).primary_key:  # type: ignore[union-attr]
-                writer.refuse("change", name)  # The records would have other ids afterwards, and escape the check.
-        with writer.saving(lambda: ids, values.keys()):
+                authorizer.refuse("change", name)  # The records would have other ids afterwards, and escape the check.
+        with authorizer.saving(lambda: ids, values.keys()):
             # Now they are locked. Somebody else may have changed them just before, so that some no longer match.
-            still = list(matching.filter(pk__in=ids))
+            # Filtering `pk__in=ids` inside a window query would shrink the window frame and alter rankings.
+            if matching.query.where.contains_over_clause:
+                locked = set(ids)
+                still = [pk for pk in matching if pk in locked]
+            else:
+                still = list(matching.filter(pk__in=ids))
             # Update only the locked ids while keeping annotations for expressions such as `update(title=F("alias"))`.
             rows = records.all()
             rows.query.clear_where()
@@ -280,11 +372,14 @@ def check_links(
 ) -> None:
     """Changing a many-to-many field changes the record that has the field, whichever side it is done from."""
     source = model if reverse else type(instance)
+    # Skip historical migration models and ordinary Django models outside IAM.
+    if source._meta.apps is not apps or source._meta.db_table not in protected_models():
+        return
     fields = [field for field in source._meta.many_to_many if field.remote_field.through is sender]
     # A `through` model of your own has a rule of its own.
     if not action.startswith("pre_") or pk_set == set() or not fields or not sender._meta.auto_created:
         return
-    if not (writer := writer_for(source, using)):
+    if not (authorizer := authorizer_for(source, using)):
         return
     [field] = fields
     ids: Collection[Any] = [instance.pk]
@@ -293,7 +388,7 @@ def check_links(
         ids = list(links.values_list(field.m2m_field_name(), flat=True))  # type: ignore[attr-defined]
     elif reverse:
         ids = pk_set or ()
-    if not writer.is_free("change"):
-        found = writer.read(writer.to_ask(ids), may_change=writer.to_change(field.name))
+    if not authorizer.is_free("change"):
+        found = authorizer.read(authorizer.to_ask(ids), may_change=authorizer.to_change(field.name))
         if not all(row["may_change"] for row in found.values()):
-            writer.refuse("change", field.name)
+            authorizer.refuse("change", field.name)

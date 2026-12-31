@@ -172,6 +172,25 @@ class Definition:
                     ways.append(way)
         return included, ways
 
+    def leaf_parts(self, permission: str, seen: frozenset[str] = frozenset()) -> set[str]:
+        """Return every relation or arrow that can contribute to `permission`, including inside `&`."""
+        if permission in seen:
+            return set()
+        seen = seen | {permission}
+        found: set[str] = set()
+        for way in self.permissions.get(permission, ()):
+            way_parts: set[str] = set()
+            for part in way:
+                if part in self.permissions:
+                    if not (nested := self.leaf_parts(part, seen)):
+                        break  # An unsatisfiable (`nil`) operand makes the whole `&` way unreachable.
+                    way_parts |= nested
+                else:
+                    way_parts.add(part)
+            else:
+                found |= way_parts
+        return found
+
     def is_link(self, part: str) -> bool:
         """Say whether a part of a permission leads to another record: `folder->view`, but not `system->editor`."""
         name, arrow, _ = part.partition("->")
@@ -186,7 +205,7 @@ class Definition:
         given = {
             permission
             for permission in self.permissions.keys() - {"add"}
-            if any(part.partition("->")[0] == relation for way in self.expand(permission)[1] for part in way)
+            if any(part.partition("->")[0] == relation for part in self.leaf_parts(permission))
         }
         return {permission for permission in given if given & self.expand(permission)[0] == {permission}}
 
@@ -199,11 +218,7 @@ class Definition:
         }
         if not names:
             return set()
-        return {
-            permission
-            for permission in self.permissions
-            if any(part in names for way in self.expand(permission)[1] for part in way)
-        }
+        return {permission for permission in self.permissions if names & self.leaf_parts(permission)}
 
 
 @dataclass(frozen=True)
@@ -310,11 +325,16 @@ def condition_as_q(condition: list[Any]) -> Q:
     raise ValueError(f"Not a condition: {condition}")
 
 
+def concrete_model(model: type[Model]) -> type[Model]:
+    """Return the concrete model behind a model or proxy."""
+    return model._meta.concrete_model or model
+
+
 @cache
 def model_of(type: str) -> type[Model] | None:
     """Return the model of a type such as `agents/tool_grant`, or None if there is none: its app may be gone."""
     try:
         app, name = type.split("/")
-        return apps.get_model(app, name.replace("_", ""))._meta.concrete_model
+        return concrete_model(apps.get_model(app, name.replace("_", "")))
     except LookupError, ValueError:
         return None

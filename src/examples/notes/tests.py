@@ -1,23 +1,35 @@
 """Permissions, on the notes of `manage.py seed_notes`. Run them in a project that has `iam`."""
 
+import asyncio
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 from typing import Any
 from unittest import mock
 
+import strawberry
+from django.apps import apps
+from django.contrib.auth import models as auth
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
 from django.db import connection, models, transaction
-from django.db.models import F, Prefetch
+from django.db.migrations.state import ProjectState
+from django.db.models import F, Prefetch, Window
+from django.db.models.expressions import DatabaseDefault
 from django.db.models.fetch_modes import FETCH_RAISE, FieldFetchBlocked
-from django.test import TestCase
-from django.test.utils import CaptureQueriesContext
+from django.db.models.functions import RowNumber
+from django.test import TestCase, TransactionTestCase
+from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.utils import timezone
 
+from angee.base import current_user
 from angee.base.current_user import sudo, user_context
+from angee.base.models.base import unscoped_compute
 from angee.graphql.changes import mutation_tables
-from angee.graphql.schemas import schemas
+from angee.graphql.schemas import Schema, schemas
 from angee.iam import writes, zed
 from angee.iam.access import access_of
-from angee.iam.models import Grant, Role, User, ZedDefinition
+from angee.iam.models import Grant, Group, Role, User, ZedDefinition
 from examples.notes.models import Folder, Note
 
 
@@ -209,6 +221,14 @@ class PermissionTests(TestCase):
             self.assertEqual(created.title, "Fresh")
             self.assertEqual(calls, 1)  # Ran once for the record itself, never again during permission checking.
             with self.assertRaises(PermissionDenied):
+                Note.objects.create(
+                    title="ForgedTime", folder=self.plan.folder, created_at=datetime(2000, 1, 1, tzinfo=UTC)
+                )
+            forged = Note(title="MutatedTime", folder=self.plan.folder)
+            forged.created_at = datetime(2000, 1, 1, tzinfo=UTC)
+            with self.assertRaises(PermissionDenied):
+                forged.save()
+            with self.assertRaises(PermissionDenied):
                 Note.objects.create(title="Forged", folder=self.plan.folder, created_by=self.bob)
             with self.assertRaises(PermissionDenied):
                 Note.objects.create(title="Injected", folder=self.plan.folder, body="not default")
@@ -216,6 +236,32 @@ class PermissionTests(TestCase):
             with mock.patch.object(Note._meta, "get_field", return_value=models.CharField(null=True)):
                 self.assertTrue(writes.is_default_on_create(Note, "body", None))
                 self.assertFalse(writes.is_default_on_create(Note, "body", ""))
+            # JSON defaults (`dict`/`list`), custom callables, in-place mutation, and `db_default`.
+            json_field = models.JSONField(default=dict)
+            with mock.patch.object(Note._meta, "get_field", return_value=json_field):
+                untouched = Note(title="J", folder=self.plan.folder)
+                untouched._defaults_at_init["body"] = {}
+                self.assertTrue(writes.is_default_on_create(Note, "body", {}, untouched))
+                self.assertFalse(writes.is_default_on_create(Note, "body", {"x": 1}, untouched))
+                self.assertTrue(writes.is_default_on_create(Note, "body", {}))
+                self.assertFalse(writes.is_default_on_create(Note, "body", {"x": 1}))
+            list_field = models.JSONField(default=list)
+            with mock.patch.object(Note._meta, "get_field", return_value=list_field):
+                self.assertTrue(writes.is_default_on_create(Note, "body", []))
+                self.assertFalse(writes.is_default_on_create(Note, "body", [1]))
+            custom_json = models.JSONField(default=lambda: {"seed": 1})
+            with mock.patch.object(Note._meta, "get_field", return_value=custom_json):
+                untouched = Note(title="Custom", folder=self.plan.folder)
+                untouched._defaults_at_init["body"] = {"seed": 1}
+                self.assertTrue(writes.is_default_on_create(Note, "body", {"seed": 1}, untouched))
+                self.assertFalse(writes.is_default_on_create(Note, "body", {"seed": 2}, untouched))
+                self.assertFalse(writes.is_default_on_create(Note, "body", {"seed": 1}))
+            db_default_field = models.CharField(max_length=20, db_default="draft")
+            with mock.patch.object(Note._meta, "get_field", return_value=db_default_field):
+                untouched = Note(title="DbDef", folder=self.plan.folder)
+                untouched._defaults_at_init["body"] = DatabaseDefault(models.Value("draft"))
+                self.assertTrue(writes.is_default_on_create(Note, "body", "draft", untouched, ("body",)))
+                self.assertFalse(writes.is_default_on_create(Note, "body", "published", untouched, ()))
 
     def test_not_equal_caveat_excludes_null(self) -> None:
         with user_context(self.admin):
@@ -321,3 +367,330 @@ class PermissionTests(TestCase):
         for user, sees_any in ((self.admin, True), (self.alice, False)):
             with user_context(user):
                 self.assertEqual(Note.objects.exists(), sees_any)
+
+    def test_window_filtered_update_updates_all_matching_rows(self) -> None:
+        with user_context(self.alice):
+            pks = list(Note.objects.filter(created_by=self.alice).order_by("pk").values_list("pk", flat=True)[:4])
+            self.assertEqual(len(pks), 4)
+            qs = (
+                Note.objects.filter(pk__in=pks)
+                .annotate(rn=Window(RowNumber(), order_by=F("pk").asc()))
+                .filter(rn__gte=2)
+            )
+            self.assertEqual(qs.update(title="Ranked"), 3)
+            updated = dict(Note.objects.filter(pk__in=pks).values_list("pk", "title"))
+            self.assertNotEqual(updated[pks[0]], "Ranked")
+            self.assertEqual([updated[pk] for pk in pks[1:]], ["Ranked", "Ranked", "Ranked"])
+
+    @mock.patch("angee.iam.models.grant.MANY", 0)
+    def test_grant_proxies_and_concrete_content_types(self) -> None:
+        editor = Role.unscoped.get(name="notes/note#editor")
+        with user_context(self.admin):
+            rule = ZedDefinition.objects.get(name="notes/note").as_zed()
+            zed.save(rule.replace("permission share = delete", "permission share = editor"))
+            empty = Role.objects.create(name="empty_custom_role")
+            group = Group.objects.create(name="ProxyTestGroup")
+            proxy_ct = ContentType.objects.get_for_model(Group, for_concrete_model=False)
+            self.assertEqual((proxy_ct.app_label, proxy_ct.model), ("iam", "group"))
+
+        # Proxy of Grant must snapshot Grant queries identically to Grant, so it cannot allow itself.
+        with isolate_apps("angee.iam"):
+
+            class GrantProxy(Grant):
+                class Meta:
+                    app_label = "iam"
+                    proxy = True
+
+            with user_context(self.bob):
+                for write in (
+                    lambda: GrantProxy.objects.create(role=editor, user=self.bob, record=self.private),
+                    lambda: GrantProxy.objects.bulk_create(
+                        [GrantProxy(role=editor, user=self.bob, record=self.private)]
+                    ),
+                ):
+                    with self.assertRaises(PermissionDenied):
+                        write()
+
+        # Both clean() and check_write() refuse proxy ContentTypes and empty custom roles on record grants.
+        with user_context(self.alice):
+            bad_proxy_grant = Grant(role=editor, user=self.bob, content_type=proxy_ct, object_id=group.pk)
+            with self.assertRaises(ValidationError):
+                bad_proxy_grant.clean()
+            bad_empty_grant = Grant(role=empty, user=self.bob, record=self.plan)
+            with self.assertRaises(ValidationError):
+                bad_empty_grant.clean()
+            with self.assertRaises(PermissionDenied):
+                Grant.objects.create(role=empty, user=self.bob, record=self.plan)
+            # Subquery keys normalize proxy and concrete models consistently.
+            access = access_of(self.alice)
+            self.assertEqual(access.subquery(Group, "view").key, access.subquery(auth.Group, "view").key)
+
+    def test_revocation_is_separate_from_delegation(self) -> None:
+        with user_context(self.admin):
+            rule = ZedDefinition.objects.get(name="notes/note").as_zed()
+            zed.save(
+                rule.replace(
+                    "relation editor: iam/user | iam/group#member",
+                    "relation editor: iam/user | iam/group#member\n    relation owner: iam/user | iam/group#member",
+                )
+                .replace("permission delete = created_by", "permission delete = created_by + owner")
+                .replace("permission share = delete", "permission share = delete + editor")
+            )
+            owner = Role.objects.get(name="notes/note#owner")
+            plan_owner_grant = self.plan.grants.create(role=owner, user=self.alice)
+            private_owner_grant = self.private.grants.create(role=owner, user=self.alice)
+
+        with user_context(self.bob):
+            # Bob has `share` (via `editor`) on `plan`, but not `delete`: cannot grant `owner`, CAN revoke it.
+            with self.assertRaises(PermissionDenied):
+                self.plan.grants.create(role=owner, user=self.bob)
+            plan_owner_grant.delete()
+            # Without `share` (on `private`), Bob still cannot revoke grants.
+            with self.assertRaises(PermissionDenied):
+                private_owner_grant.delete()
+
+    def test_delegation_through_compound_permissions_is_equivalent(self) -> None:
+        with user_context(self.admin):
+            base_rule = ZedDefinition.objects.get(name="notes/note").as_zed()
+            with_boss = base_rule.replace(
+                "relation editor: iam/user | iam/group#member",
+                "relation editor: iam/user | iam/group#member\n    relation boss: iam/user | iam/group#member",
+            )
+            rule_compound = (
+                with_boss.rstrip("}")
+                + "    permission edit = created_by + editor\n"
+                + "    permission special = edit & boss\n"
+                + "    permission empty = nil\n"
+                + "    permission dead = editor & empty\n"
+                + "}\n"
+            )
+            rule_inline = (
+                with_boss.rstrip("}")
+                + "    permission edit = created_by + editor\n"
+                + "    permission special = (created_by + editor) & boss\n"
+                + "    permission dead = editor & nil\n"
+                + "}\n"
+            )
+            editor = Role.objects.get(name="notes/note#editor")
+
+        for rule_text in (rule_compound, rule_inline):
+            with user_context(self.admin):
+                zed.save(rule_text)
+                definition = ZedDefinition.objects.get(name="notes/note").parse()
+                given = definition.given_by_roles({editor.name})
+                self.assertIn("special", given)
+                self.assertNotIn("dead", given)
+            # Alice is created_by (has `edit` and `share`, lacks `boss` and `special`): must be refused in BOTH forms.
+            with user_context(self.alice), self.assertRaises(PermissionDenied):
+                self.private.grants.create(role=editor, user=self.bob)
+
+    def test_rejects_obsolete_view_field_rules_on_save(self) -> None:
+        with user_context(self.admin):
+            rule = ZedDefinition.objects.get(name="notes/note").as_zed()
+            with self.assertRaisesMessage(ValidationError, "field-level view masking was removed"):
+                zed.save(rule.replace("permission view =", "permission view_body = created_by\n    permission view ="))
+            # Non-field domain permissions such as `view_summary` remain valid.
+            zed.save(rule.replace("permission view =", "permission view_summary = created_by\n    permission view ="))
+
+    def test_m2m_skips_historical_migration_models(self) -> None:
+        # Historical migration model (no current user active): must not raise RuntimeError or PermissionDenied.
+        state = ProjectState.from_apps(apps)
+        historical_user = state.apps.get_model("iam", "User")
+        historical_group = state.apps.get_model("iam", "Group")
+        with sudo():
+            group = Group.objects.create(name="MigrationGroup")
+        h_user = historical_user.objects.get(pk=self.bob.pk)
+        h_group = historical_group.objects.get(pk=group.pk)
+        h_user.groups.add(h_group)
+        h_user.groups.remove(h_group)
+
+        # Live protected model M2M is still enforced.
+        with user_context(self.bob), self.assertRaises(PermissionDenied):
+            self.bob.groups.add(group)
+
+    def test_stored_computed_fields_ignore_caller_scope_and_caches(self) -> None:
+        # 1. Hidden select_related FK: compute sees the real folder without leaking it back onto Bob's instance.
+        folder_name_fn = unscoped_compute(lambda self: self.folder.name if self.folder else "")
+        with user_context(self.bob):
+            note = Note.objects.select_related("folder").get(pk=self.plan.pk)
+            self.assertIsNone(note.folder)  # Hidden from Bob.
+            self.assertEqual(folder_name_fn(note), "Private")
+            # Hidden folder must not leak back onto Bob's cached relation.
+            self.assertIsNone(note._state.fields_cache["folder"])
+            self.assertIsNone(note.folder)
+
+            # Real save() on Note with a patched computed field reading the hidden folder stores "Private", not "".
+            word_count_field: Any = Note._meta.get_field("word_count")
+            original = word_count_field._computed["func"]
+            word_count_field._computed["func"] = unscoped_compute(
+                lambda self: len(self.folder.name) if self.folder else 0
+            )
+            try:
+                note.title = "Plan updated"
+                note.save()
+            finally:
+                word_count_field._computed["func"] = original
+            self.assertEqual(note.word_count, len("Private"))
+            self.assertIsNone(note.folder)
+
+        # 2. Filtered prefetch_related: compute reads all notes from DB, not only the prefetched subset.
+        total_notes_fn = unscoped_compute(lambda self: len(self.notes.all()))
+        with sudo():
+            private_folder = self.plan.folder
+            assert private_folder is not None
+            expected_count = Note.unscoped.filter(folder=private_folder).count()
+            self.assertGreater(expected_count, 1)
+        with user_context(self.alice):
+            loaded = Folder.objects.prefetch_related(Prefetch("notes", Note.objects.filter(pk=self.plan.pk))).get(
+                pk=private_folder.pk
+            )
+            self.assertEqual(len(loaded.notes.all()), 1)
+            self.assertEqual(total_notes_fn(loaded), expected_count)
+            # Caller's prefetch cache stays intact.
+            self.assertEqual(len(loaded.notes.all()), 1)
+        # Verify BaseModelMetaclass automatically wraps `@computed` functions on BaseModel subclasses.
+        self.assertTrue(getattr(Note._meta.get_field("word_count")._computed["func"], "_unscoped", False))  # type: ignore[union-attr]
+
+    def test_subscription_events_preserve_nested_user_context_and_refresh_cache(self) -> None:
+        alice, bob = self.alice, self.bob
+
+        @strawberry.type
+        class SubQuery:
+            ok: bool = True
+
+        @strawberry.type
+        class SubSubscription:
+            @strawberry.subscription
+            async def ticks(self) -> AsyncGenerator[str]:
+                with user_context(bob):
+                    for step in range(3):
+                        seen_before = current_user.cache().get("seen")
+                        current_user.cache()["seen"] = step
+                        who = current_user.get_current_user()
+                        yield f"{step}:{who.username if who else None}:{seen_before}"  # type: ignore[union-attr]
+
+        schema = Schema(query=SubQuery, subscription=SubSubscription)
+
+        async def run() -> tuple[list[Any], str, Any]:
+            with user_context(alice):
+                current_user.cache()["outer"] = "kept"
+                stream = await schema.stream("subscription { ticks }")
+                results = [event.data["ticks"] async for event in stream]  # type: ignore[index]
+                who_after = current_user.get_current_user()
+                return results, who_after.username, current_user.cache().get("outer")  # type: ignore[union-attr]
+
+        results, who_after, outer = asyncio.run(run())
+        self.assertEqual(results, ["0:bob:None", "1:bob:None", "2:bob:None"])
+        self.assertEqual(who_after, "alice")
+        self.assertEqual(outer, "kept")
+
+
+class SchemaPermissionTests(TransactionTestCase):
+    """Tests that create temporary tables with `schema_editor()` (outside TestCase's outer transaction)."""
+
+    def setUp(self) -> None:
+        call_command("seed_notes", count=5, verbosity=0)
+        with sudo():
+            self.admin, self.alice, self.bob = User.objects.order_by("username")
+            self.private = Note.objects.filter(folder__name="Private").exclude(title="Plan")[0]
+
+    def test_m2m_skips_ordinary_django_models(self) -> None:
+        with isolate_apps("django.contrib.contenttypes"):
+
+            class PlainTag(models.Model):
+                name = models.CharField(max_length=50)
+
+                class Meta:
+                    app_label = "contenttypes"
+
+                def __str__(self) -> str:
+                    return self.name
+
+            class PlainItem(models.Model):
+                tags = models.ManyToManyField(PlainTag)
+
+                class Meta:
+                    app_label = "contenttypes"
+
+                def __str__(self) -> str:
+                    return str(self.pk)
+
+            with connection.schema_editor() as editor:
+                editor.create_model(PlainTag)
+                editor.create_model(PlainItem)
+            try:
+                tag = PlainTag.objects.create(name="t")
+                item = PlainItem.objects.create()
+                item.tags.add(tag)
+                item.tags.remove(tag)
+            finally:
+                with connection.schema_editor() as editor:
+                    editor.delete_model(PlainItem)
+                    editor.delete_model(PlainTag)
+
+    def test_parent_record_ownership_matches_django_save_parents(self) -> None:
+        with isolate_apps("examples.notes"):
+
+            class Doc(Note):
+                extra = models.CharField(max_length=20, default="")
+
+                class Meta:
+                    abstract = False
+                    app_label = "notes"
+
+            class SpecialDoc(Doc):
+                detail = models.CharField(max_length=20, default="")
+
+                class Meta:
+                    abstract = False
+                    app_label = "notes"
+
+            class CustomPkDoc(Note):
+                doc_id = models.AutoField(primary_key=True)
+                note_ptr = models.OneToOneField(Note, models.CASCADE, parent_link=True)
+
+                class Meta:
+                    abstract = False
+                    app_label = "notes"
+
+            # 1-level MTI with unset parent pk (`note_ptr_id` only): parent_targets still resolves Note.
+            doc = Doc(note_ptr_id=self.private.pk)
+            self.assertIsNone(doc.id)
+            self.assertEqual(writes.parent_targets(Doc, doc), {Note: (self.private.pk, "note_ptr_id")})
+
+            # 2-level MTI: SpecialDoc(doc_ptr_id=...) resolves both Doc and Note before _save_parents syncs them.
+            special = SpecialDoc(doc_ptr_id=self.private.pk)
+            self.assertIsNone(special.id)
+            self.assertIsNone(special.note_ptr_id)
+            self.assertEqual(
+                writes.parent_targets(SpecialDoc, special),
+                {Doc: (self.private.pk, "doc_ptr_id"), Note: (self.private.pk, "doc_ptr__note_ptr_id")},
+            )
+
+            # Custom PK MTI: resolves Note via custom parent_link even when `id` is None.
+            custom = CustomPkDoc(note_ptr_id=self.private.pk)
+            self.assertIsNone(custom.id)
+            self.assertEqual(writes.parent_targets(CustomPkDoc, custom), {Note: (self.private.pk, "note_ptr_id")})
+
+            # Real database check: Bob cannot take over Alice's Note; Alice can; raw=True skips parent checks.
+            with connection.schema_editor() as editor:
+                editor.create_model(Doc)
+            try:
+                with user_context(self.bob):
+                    authorizer = writes.authorizer_for(Doc)
+                    assert authorizer is not None
+                    with transaction.atomic(), self.assertRaises(PermissionDenied):
+                        list(authorizer.saving_parents(Doc(note_ptr_id=self.private.pk)))
+                    with transaction.atomic():
+                        self.assertEqual(
+                            list(authorizer.saving_parents(Doc(note_ptr_id=self.private.pk), raw=True)), []
+                        )
+                with user_context(self.alice):
+                    authorizer = writes.authorizer_for(Doc)
+                    assert authorizer is not None
+                    with transaction.atomic():
+                        checks = list(authorizer.saving_parents(Doc(note_ptr_id=self.private.pk)))
+                    self.assertEqual(len(checks), 1)
+            finally:
+                with connection.schema_editor() as editor:
+                    editor.delete_model(Doc)

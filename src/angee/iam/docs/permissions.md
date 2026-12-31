@@ -105,12 +105,7 @@ permission change_pinned = folder->change
 
 Whoever wrote a note may change its title, while only those who may change the folder can pin it. Whoever has `change_pinned` needs no `change` to pin a note. If one field in a `save()` isn't allowed, nothing is saved.
 
-On creation (`add`), someone without `change_<field>` may leave the field at its untouched default:
-
-- A static `default` (such as `False` or `0`), or blank/null when there is no default.
-- `auto_now_add`, a `CurrentUserField` matching the signed-in user, or a non-editable callable default (`editable=False`, such as `created_at` or a generated UUID).
-
-An editable field with a callable default requires `change_<field>` on creation too; mark generated fields `editable=False`, as in Django.
+On creation (`add`), someone without `change_<field>` may leave the field untouched so Django fills its default — whether a static `default`, blank/null, a callable default such as `default=dict`, `uuid4`, or `timezone.now` (evaluated once by Django), `db_default`, `auto_now_add`, or a `CurrentUserField` matching the signed-in user. Explicitly supplying the field's static or empty-container default (`dict`/`list`), as forms and GraphQL inputs do, is also allowed; supplying or mutating any other value requires `change_<field>`.
 
 A many-to-many field works the same way, such as `change_tags`.
 

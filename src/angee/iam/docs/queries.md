@@ -84,11 +84,11 @@ definition notes/note {
 
 The rules are in [two tables](rules.md#rules-in-the-database). `load_rules` in `management.py` copies them there from every app's `permissions.zed` at the end of each `migrate`, as Django does with its own permissions. `zed.py` reads the files, with the parser [Lark](https://lark-parser.readthedocs.io). No request needs it: `ZedDefinition.unscoped.policy()` makes the objects in `policy.py` from the tables.
 
-When Ann's request starts, the middleware in `base` makes her the current user. The one in `iam` then calls `access_of(ann)`. Once per request, that reads the rules, her groups, and her roles with all those they include, into an `Access` object.
+When Ann's request starts, the middleware in `base` makes her the current user. The one in `iam` then calls `access_of(ann)`. Once per request, that reads the rules, her groups, and her roles with all those they include, into a `UserAccess` object.
 
 ### 2. The rule becomes a `Q`
 
-`Access.condition(Note, "view")` looks at everything that `view` adds up, and keeps what can apply to Ann:
+`UserAccess.condition(Note, "view")` looks at everything that `view` adds up, and keeps what can apply to Ann:
 
 | In the rule | For Ann |
 |---|---|
@@ -107,7 +107,7 @@ If nothing is left, as for an anonymous visitor, the database isn't asked at all
 
 `Note.objects` uses our own subclass of Django's `Query`, `PermissionQuery`. It has a condition for each table, which looks up the current user when Django writes the SQL:
 
-- **Notes,** the table that the query starts from: in the `WHERE`, by `Viewable`.
+- **Notes,** the table that the query starts from: in the `WHERE`, by `ViewPermissionFilter`.
 - **Folders,** a joined table: in the `ON` of the join, by `PermissionJoin`. So a note whose folder she may not view stays, with `folder = None`.
 
 A manager's `get_queryset` couldn't do this. It filters only the table that a query starts from, and Django joins the others without asking their managers.

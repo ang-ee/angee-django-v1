@@ -127,9 +127,9 @@ permission change_pinned = folder->change
 
 Whoever wrote a note may change its title, while only those who may change the folder can pin it. Fields without a permission of their own follow `change`, and [fields that give access](permissions.md#fields-that-give-access) need more.
 
-To hide sensitive fields from some users, put them on a related [`OneToOneField` model](permissions.md#hiding-sensitive-fields) with its own `view` rule.
+To hide sensitive fields from some users, put them on a related [`OneToOneField` model](permissions.md#hiding-sensitive-fields) with its own `view` rule. Obsolete `view_<field>` permissions targeting a concrete field are rejected when saving or checking rules.
 
-`manage.py check` warns about a `change_` name for a field that doesn't exist, or an unused `view_` name. It would protect nothing.
+`manage.py check` also warns about a `change_` name for a field that doesn't exist, or an unused `view_` name that doesn't match a field. It would protect nothing.
 
 ## Caveats
 

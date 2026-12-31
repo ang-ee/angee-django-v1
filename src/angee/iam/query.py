@@ -13,7 +13,7 @@ from django.db.models.sql.datastructures import BaseTable, Join
 from django.db.models.sql.where import AND, WhereNode
 
 from angee.base.models.base import BaseModelMetaclass
-from angee.iam.access import EVERY, Access, current_access, either
+from angee.iam.access import EVERY, UserAccess, current_access, either
 from angee.iam.cte import CTEQuery, Sql
 
 type Table = BaseTable | Join
@@ -43,7 +43,7 @@ class PermissionJoin(Join):
         return f"{sql} AND ({condition})", [*params, *condition_params]
 
 
-class Viewable(Expression):
+class ViewPermissionFilter(Expression):
     """The condition for the main table of a query. Like a join, it looks up the current user when it is written."""
 
     output_field = BooleanField()
@@ -62,7 +62,7 @@ class PermissionQuery(CTEQuery):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.where.add(Viewable(), AND)
+        self.where.add(ViewPermissionFilter(), AND)
 
     def build_filter(self, *args: Any, **kwargs: Any) -> tuple[WhereNode, Collection[str]]:
         """Return the condition and the joins that it needs.
@@ -96,7 +96,7 @@ def where(model: type[Model], condition: Q, alias: str | None) -> WhereNode:
     return node if alias in (None, table) else node.relabeled_clone({table: alias})
 
 
-def viewable_links(through: type[Model], access: Access) -> Q:
+def viewable_links(through: type[Model], access: UserAccess) -> Q:
     """Return the condition for the rows of a many-to-many table: both records must be viewable.
 
     A record of a child model may be viewable as that, although it isn't as its parent.

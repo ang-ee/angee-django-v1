@@ -82,7 +82,7 @@ Sharing a note is giving a role on it. Whoever has the permission `share` on a r
 permission share = delete
 ```
 
-By default, non-admins can only grant or revoke roles whose permissions they already hold on that record, and only roles that belong to that record's model. Admins can grant any role, and only admins give roles on the system unless the `iam/grant` rule says otherwise.
+By default, delegation (`add` / `change`) requires non-admins to already hold the permissions of the role they grant, and the role must belong to that record's concrete model. Revocation (`delete`) is governed separately by `iam/grant`'s `delete` permission (`record->share`), because removing a grant cannot escalate access. Admins can grant any role, and only admins give roles on the system unless the `iam/grant` rule says otherwise.
 
 This is itself a rule, the one for `iam/grant`, and you can edit it.
 

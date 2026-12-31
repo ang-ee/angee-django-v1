@@ -65,15 +65,15 @@ This is the final model, with the fields of every addon. [django-compose](https:
 
 ## Stored computed fields
 
-A field declared with `computedfields.models.computed` has one value for everyone. Read other tables through `unscoped`, so that the value includes every record regardless of who saves or what was prefetched:
+A field declared with `computedfields.models.computed` has one value for everyone. `BaseModel` runs every stored computation unscoped (`sudo()`) and ignores relation and prefetch caches loaded by the caller, restoring those caches afterwards so hidden records never leak onto the caller's instance:
 
 ```python
 @computed(models.IntegerField(default=0), depends=[("items", ["amount"])], default_on_create=True)
 def total(self) -> int:
-    return Item.unscoped.filter(basket_id=self.pk).aggregate(total=models.Sum("amount", default=0))["total"]
+    return self.items.aggregate(total=models.Sum("amount", default=0))["total"]
 ```
 
-Using `self.items` would follow the current user's permissions or a filtered prefetch cache.
+So `self.company` and `self.items` produce the same stored value regardless of who loaded the instance or which `select_related` / `prefetch_related` caches were attached. Avoid relying on custom `Prefetch(..., to_attr=...)` attributes inside a computed method.
 
 For a total of what the current user can see, use a queryset annotation. Calculated fields work only on the default database.
 

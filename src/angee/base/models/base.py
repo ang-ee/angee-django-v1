@@ -1,5 +1,6 @@
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, nullcontext
+from functools import wraps
 from typing import Any, ClassVar, Self, cast
 
 from computedfields.models import (
@@ -17,6 +18,7 @@ from django.db.models.options import Options
 from django.db.models.sql import Query
 from django_compose.models import Composable
 
+from angee.base.current_user import sudo
 from angee.base.fields import SqidField
 from angee.base.models.stamped import StampedQuerySet, auto_now_fields
 from angee.base.models.state import StateMixin
@@ -65,9 +67,11 @@ class BaseQuerySet[M: models.Model](StampedQuerySet[M]):
             # The update may change which rows this queryset matches.
             ids = list(self.order_by().values_list("pk", flat=True))
             rows = self.model._base_manager.using(self.db).filter(pk__in=ids)
-            old = preupdate_dependent(rows, update_fields=fields)
+            with sudo():
+                old = preupdate_dependent(rows, update_fields=fields)
             count = super().update(**values)
-            update_dependent(rows, update_fields=fields, old=old)
+            with sudo():
+                update_dependent(rows, update_fields=fields, old=old)
             return count
 
     def delete(self) -> tuple[int, dict[str, int]]:
@@ -98,7 +102,8 @@ class BaseQuerySet[M: models.Model](StampedQuerySet[M]):
             if self.db != DEFAULT_DB_ALIAS:
                 raise NotSupportedError("django-computedfields would write the new values to the default database.")
             rows = self.model._base_manager.using(self.db).filter(pk__in=[obj.pk for obj in objs])
-            update_dependent(rows, update_local=False)
+            with sudo():
+                update_dependent(rows, update_local=False)
         return objs
 
 
@@ -153,7 +158,35 @@ class BaseModelMetaclass(ModelBase):
         # Otherwise Django takes the first manager that a model declares, which could be its own `unscoped`.
         model._meta.default_manager_name = model._meta.default_manager_name or "objects"
         model._meta.base_manager_name = "unscoped"  # Not in `Meta`, where a mixin listed first would replace it.
+        for field in model._meta.local_fields:
+            if (computed := getattr(field, "_computed", None)) and not getattr(computed["func"], "_unscoped", False):
+                computed["func"] = unscoped_compute(computed["func"])
         return model
+
+
+def unscoped_compute(func: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """Run a stored computed field unscoped and without caller-loaded relation caches."""
+
+    @wraps(func)
+    def compute(instance: models.Model) -> Any:
+        fields_cache = instance._state.fields_cache
+        prefetched = getattr(instance, "_prefetched_objects_cache", None)
+        # Keep unsaved related objects in memory; clear DB-backed or hidden-None relation caches.
+        instance._state.fields_cache = {
+            name: obj for name, obj in fields_cache.items() if isinstance(obj, models.Model) and obj.pk is None
+        }
+        if prefetched is not None:
+            instance._prefetched_objects_cache = {}
+        try:
+            with sudo():
+                return func(instance)
+        finally:
+            instance._state.fields_cache = fields_cache
+            if prefetched is not None:
+                instance._prefetched_objects_cache = prefetched
+
+    compute._unscoped = True  # type: ignore[attr-defined]
+    return compute
 
 
 class BaseModel(

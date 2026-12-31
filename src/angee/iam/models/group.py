@@ -5,7 +5,7 @@ from django.contrib.auth import models as auth
 from angee.base.fields import SqidField
 from angee.base.models import UnscopedManager
 from angee.base.models.base import BaseManager, BaseModelMetaclass
-from angee.iam.models.protected import CheckedModel
+from angee.iam.models.protected import AccessControlMixin
 
 
 class GroupManager(UnscopedManager, auth.GroupManager):
@@ -16,7 +16,7 @@ class PermissionManager(UnscopedManager, auth.PermissionManager):
     use_in_migrations = False
 
 
-class Group(CheckedModel, auth.Group, metaclass=BaseModelMetaclass):
+class Group(AccessControlMixin, auth.Group, metaclass=BaseModelMetaclass):
     """Users who belong together. Give a role to the group, and all of them have it."""
 
     sqid = SqidField()
@@ -29,7 +29,7 @@ class Group(CheckedModel, auth.Group, metaclass=BaseModelMetaclass):
         default_permissions = ()
 
 
-class Permission(CheckedModel, auth.Permission, metaclass=BaseModelMetaclass):
+class Permission(AccessControlMixin, auth.Permission, metaclass=BaseModelMetaclass):
     """One of Django's permissions, such as `notes.view_note`. It counts for every record, whatever the rule says."""
 
     sqid = SqidField()

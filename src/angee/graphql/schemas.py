@@ -71,13 +71,14 @@ class Schema(strawberry.Schema):
         """Find out again for each event what the user may see."""
         user = current_user.get_current_user()
         assert user is not None  # The middleware has set it.
-        async with aclosing(events):
-            while True:
-                with current_user.user_context(user):
+        with current_user.user_context(user):
+            async with aclosing(events):
+                while True:
+                    current_user.cache().clear()
                     event = await anext(events, None)
-                if event is None:
-                    return
-                yield event
+                    if event is None:
+                        return
+                    yield event
 
     async def answer(self, *args: Any, **kwargs: Any) -> AsyncGenerator[ExecutionResult]:
         yield await in_thread(self.execute_afresh)(*args, **kwargs)
