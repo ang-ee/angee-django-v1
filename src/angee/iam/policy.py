@@ -16,11 +16,9 @@ There are two ways to get `view`: `viewer` alone, or `folder->view` and `publish
 """
 
 import json
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cache, cached_property, reduce
-from itertools import chain
 from operator import and_, or_
 from typing import Any
 
@@ -217,12 +215,15 @@ class Policy:
 
     definitions: dict[str, Definition] = field(default_factory=dict)
     caveats: dict[str, Caveat] = field(default_factory=dict)
+    role_links: dict[str, set[str]] = field(default_factory=dict)  # The links stored in Role.implies.
 
     def __str__(self) -> str:
         return "\n\n".join(map(str, [*self.caveats.values(), *self.definitions.values()])) + "\n"
 
     def __or__(self, other: Policy) -> Policy:
-        return Policy(self.definitions | other.definitions, self.caveats | other.caveats)
+        return Policy(
+            self.definitions | other.definitions, self.caveats | other.caveats, self.role_links | other.role_links
+        )
 
     @cached_property
     def by_model(self) -> dict[type[Model], Definition]:
@@ -232,24 +233,23 @@ class Policy:
 
     @cached_property
     def implied(self) -> dict[str, set[str]]:
-        """The roles that each system role includes, because their rules name it."""
-        implied: dict[str, set[str]] = {}
+        """The roles implied directly by each role, in Role.implies and in Zed."""
+        implied = {role: others.copy() for role, others in self.role_links.items()}
         for definition in self.definitions.values():
             for relation in definition.relations.values():
                 for role in relation.implied_by:
                     implied.setdefault(role, set()).add(f"{definition.name}#{relation.name}")
         return implied
 
-
-def reach[T](starts: Iterable[T], *links: Mapping[T, Iterable[T]]) -> set[T]:
-    """Return these, and all that the links lead to from them, at any depth."""
-    found: set[T] = set()
-    rest = [*starts]
-    while rest:
-        if (item := rest.pop()) not in found:
-            found.add(item)
-            rest += chain.from_iterable(link.get(item, ()) for link in links)
-    return found
+    def roles_for(self, role: str) -> set[str]:
+        """Return this role and all those it implies, at any depth."""
+        found: set[str] = set()
+        rest = [role]
+        while rest:
+            if (name := rest.pop()) not in found:
+                found.add(name)
+                rest.extend(self.implied.get(name, ()))
+        return found
 
 
 def expression(ways: list[Way]) -> str:

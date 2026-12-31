@@ -1,48 +1,26 @@
 """Django's own groups and permissions, protected by rules. The tables are Django's."""
 
-from collections.abc import Iterable
-from typing import Any
-
 from django.contrib.auth import models as auth
 from django.db import models
 
 from angee.base.fields import SqidField
-from angee.base.models.base import BaseModelMetaclass
+from angee.base.models.base import BaseModelMetaclass, WriteQuerySet
 from angee.iam.models.protected import CheckedModel
 from angee.iam.query import PermissionQuery
 
 
-class NativeQuerySet[M: CheckedModel](models.QuerySet[M]):
-    def update(self, **values: Any) -> int:
-        with self.model.checked("change", self, set(values)) as rows:
-            return super(NativeQuerySet, rows).update(**values)
-
-    def delete(self) -> tuple[int, dict[str, int]]:
-        with self.model.checked("delete", self) as rows:
-            return super(NativeQuerySet, rows).delete()
-
-    delete.alters_data = True  # type: ignore[attr-defined]
-    delete.queryset_only = True  # type: ignore[attr-defined]
-
-    # Without Django's options for conflicts, as in `BaseQuerySet`. It would be unclear which records were written.
-    def bulk_create(self, objs: Iterable[M], batch_size: int | None = None) -> list[M]:  # type: ignore[override]
-        objs = list(objs)
-        with self.model.checked("add", objs):
-            return super().bulk_create(objs, batch_size)
-
-
-class NativeManager[M: CheckedModel](models.Manager.from_queryset(NativeQuerySet)[M]):  # type: ignore[misc]
+class NativeManager[M: CheckedModel](models.Manager.from_queryset(WriteQuerySet)[M]):  # type: ignore[misc]
     """What the current user may view of a model that Django itself declares."""
 
-    def get_queryset(self) -> NativeQuerySet[M]:
-        return NativeQuerySet(self.model, PermissionQuery(self.model), self._db, self._hints)  # type: ignore[attr-defined]
+    def get_queryset(self) -> WriteQuerySet[M]:
+        return WriteQuerySet(self.model, PermissionQuery(self.model), self._db, self._hints)  # type: ignore[attr-defined]
 
 
-class GroupManager(auth.GroupManager.from_queryset(NativeQuerySet)):  # type: ignore[misc]
+class GroupManager(auth.GroupManager.from_queryset(WriteQuerySet)):  # type: ignore[misc]
     use_in_migrations = False
 
 
-class PermissionManager(auth.PermissionManager.from_queryset(NativeQuerySet)):  # type: ignore[misc]
+class PermissionManager(auth.PermissionManager.from_queryset(WriteQuerySet)):  # type: ignore[misc]
     use_in_migrations = False
 
 

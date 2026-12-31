@@ -1,14 +1,19 @@
 """The rules in the database. `Zed` stands in front because Django has a `Permission` already."""
 
 import logging
+from collections import defaultdict
 from typing import Any
 
-from django.db import models, transaction
+from django.db import models
+from django.db.models.functions import JSONObject
+from django.db.models.signals import m2m_changed
+from django.dispatch import receiver
 
 from angee.base.current_user import sudo
 from angee.base.models import BaseModel, UnscopedManager
 from angee.iam.models.role import Role
-from angee.iam.policy import Caveat, Definition, Policy
+from angee.iam.policy import SYSTEM, Caveat, Definition, Policy
+from angee.iam.validation import refuse_loops
 
 logger = logging.getLogger(__name__)
 
@@ -37,21 +42,48 @@ class ZedRow(BaseModel):
 
 
 class DefinitionManager(UnscopedManager["ZedDefinition"]):
-    @sudo
-    def policy(self) -> Policy:
-        """Return all rules together. One that can't be read is left out, and so gives nobody access."""
-        found: dict[type[ZedRow], dict[str, Any]] = {ZedDefinition: {}, ZedCaveat: {}}
-        for model, parsed in found.items():
-            for name, content in model._base_manager.using(self.db).values_list("name", "content"):
-                try:
-                    parsed[name] = model.parsed_by.from_json(name, content)
-                except KeyError, TypeError, AttributeError:
-                    logger.exception("The rule %s is damaged, so it gives nobody access.", name)
-        return Policy(found[ZedDefinition], found[ZedCaveat])
+    def lock_policy(self) -> None:
+        """Serialize rule and role edits so two valid changes can't make a cycle together."""
+        # The system rule belongs to every project. Only the first migrate runs before it exists.
+        self.select_for_update().filter(name=SYSTEM).exists()
 
-    @transaction.atomic
+    @sudo
+    def policy(self, *, edited_only: bool = False) -> Policy:
+        """Read one version of the policy. A damaged rule is reported by check and ignored on requests."""
+
+        def rule_rows(model: type[ZedRow], kind: str) -> models.QuerySet[Any]:
+            rows = model._base_manager.using(self.db).order_by()
+            if edited_only:
+                rows = rows.filter(is_edited=True)
+            return rows.values_list(models.Value(kind), "name", "content")
+
+        role_rows = (
+            Role.implies.through._base_manager.using(self.db)
+            .order_by()
+            .values_list(models.Value("role"), "from_role__name", JSONObject(implies="to_role__name"))
+        )
+        # Read the whole graph in one statement so an edit cannot land between its parts.
+        rows = rule_rows(ZedDefinition, "definition").union(rule_rows(ZedCaveat, "caveat"), role_rows, all=True)
+        definitions: dict[str, Definition] = {}
+        caveats: dict[str, Caveat] = {}
+        role_links: dict[str, set[str]] = defaultdict(set)
+        for kind, name, content in rows.order_by("name"):
+            try:
+                match kind:
+                    case "definition":
+                        definitions[name] = Definition.from_json(name, content)
+                    case "caveat":
+                        caveats[name] = Caveat.from_json(name, content)
+                    case "role":
+                        role_links[name].add(content["implies"])
+            except KeyError, TypeError, AttributeError:
+                if edited_only:
+                    raise
+                logger.exception("The rule %s is damaged, so it gives nobody access.", name)
+        return Policy(definitions, caveats, role_links)
+
     def write(self, changes: Policy, is_edited: bool) -> None:
-        """Save these rules, and make their roles. `zed.save` checks them first."""
+        """Save the checked rules and their roles in the caller's transaction."""
         for model, rows in ((ZedDefinition, changes.definitions), (ZedCaveat, changes.caveats)):
             for name, row in rows.items():
                 values = {"content": row.as_json(), "is_edited": is_edited}
@@ -70,3 +102,13 @@ class ZedCaveat(ZedRow):
     """A condition that rules use, such as `notes/published`."""
 
     parsed_by = Caveat
+
+
+@receiver(m2m_changed, sender="iam.Role_implies")
+def check_role_links(action: str, pk_set: set[int] | None, using: str, **kwargs: Any) -> None:
+    # Django sends both signals in the same transaction, whichever side of the relation changed.
+    rules = ZedDefinition.unscoped.db_manager(using)
+    if action == "pre_add" and pk_set:
+        rules.lock_policy()
+    elif action == "post_add" and pk_set:
+        refuse_loops(rules.policy().implied)

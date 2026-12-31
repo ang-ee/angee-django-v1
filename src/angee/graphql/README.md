@@ -18,7 +18,7 @@ Each fact is written once. A page in React may override what the schema suggests
 
 ## An example
 
-The model says what a note is:
+These excerpts from [Notes](../../examples/notes/schema/console.py) show how a model becomes a GraphQL type.
 
 ```python
 class Note(VersionedMixin, BaseModel):
@@ -81,14 +81,17 @@ The client reads both from the exported schema:
 
 ```graphql
 """A note, kept in a folder."""
-type NotesNote implements Record @resource(name: "notes_notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"], latest_by: "updated_at") {
+type NotesNote @resource(name: "notes_notes", model: "notes.Note", icon: "note", title_field: "title", search_fields: ["title", "body"], ordering: ["-updated_at"], latest_by: "updated_at") {
   id: ID!
-  display_name: String!
+  folder: NotesFolder
   """Shown in lists and links."""
   title: String!
   body: String! @label(text: "text") @widget(name: "markdown")
   status: NotesNoteStatus!
+  word_count: Int!
   version: Int!
+  created_at: DateTime!
+  updated_at: DateTime!
 }
 
 enum NotesNoteStatus {
@@ -96,6 +99,8 @@ enum NotesNoteStatus {
   DRAFT @badge(tone: NEUTRAL)
   """Published"""
   PUBLISHED @badge(tone: SUCCESS)
+  """Archived"""
+  ARCHIVED @badge(tone: WARNING)
 }
 
 type Mutation {

@@ -2,15 +2,15 @@
 
 from collections.abc import Iterator
 from contextvars import ContextVar
-from functools import cache, partial
+from dataclasses import dataclass
+from functools import cache
 from typing import Any
-from weakref import WeakValueDictionary
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from computedfields.signals import resolver_update
 from django.apps import apps
-from django.db import connection, transaction
+from django.db import connection, router, transaction
 from django.db.models import Model
 from django.db.models.signals import m2m_changed, post_delete, post_save
 from django.dispatch import receiver
@@ -82,31 +82,33 @@ def written_tables(model: type[Model]) -> set[str]:
     return {related._meta.db_table for related in (options.concrete_model, *options.all_parents, *throughs)}
 
 
-class Tables(set[str]):
-    """The tables written in one transaction."""
+@dataclass
+class ReportChanges:
+    """Tables written under the same savepoints on one database connection."""
 
+    tables: set[str]
 
-# Each connection's unreported tables. Only Django's `on_commit` holds on to them, so they are gone after a rollback.
-unreported: WeakValueDictionary[int, Tables] = WeakValueDictionary()
+    def __call__(self) -> None:
+        if (mutation := mutation_tables.get()) is not None:
+            mutation.update(self.tables)
+        async_to_sync(get_channel_layer().group_send)("written", {"type": "written", "tables": list(self.tables)})
 
 
 @receiver([post_save, post_delete, m2m_changed, rows_written])
-def on_write(sender: type[Model], **kwargs: Any) -> None:
-    tables = unreported.setdefault(id(transaction.get_connection()), Tables())
-    tables |= written_tables(sender)
-    transaction.on_commit(partial(report, tables), robust=True)
+def on_write(sender: type[Model], using: str, action: str | None = None, **kwargs: Any) -> None:
+    if action and (action.startswith("pre_") or kwargs.get("pk_set") == set()):
+        return
+    database = transaction.get_connection(using)
+    tables = written_tables(sender)
+    if database.run_on_commit:
+        # Batch consecutive signals (e.g. a bulk delete) only if they roll back together.
+        savepoints, callback, _ = database.run_on_commit[-1]
+        if isinstance(callback, ReportChanges) and savepoints == set(database.savepoint_ids):
+            callback.tables.update(tables)
+            return
+    transaction.on_commit(ReportChanges(tables.copy()), using=using, robust=True)
 
 
 @receiver(resolver_update)
-def on_computed(model: type[Model], **kwargs: Any) -> None:
-    on_write(model)
-
-
-def report(tables: Tables) -> None:
-    """Report everything at the first call after a commit, and nothing at the others."""
-    if tables:
-        written = list(tables)
-        tables.clear()
-        if (mutation := mutation_tables.get()) is not None:
-            mutation.update(written)
-        async_to_sync(get_channel_layer().group_send)("written", {"type": "written", "tables": written})
+def on_computed(model: type[Model], using: str | None = None, **kwargs: Any) -> None:
+    on_write(model, using or router.db_for_write(model))

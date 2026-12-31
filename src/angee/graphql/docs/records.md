@@ -1,5 +1,7 @@
 # Records of any kind
 
+> **Proposal.** The schema does not yet offer the shared `Record` interface, `display_name` or the mutations described here.
+
 Some things work on many models: comments, tags, sharing, trash. Each is an ability with its own GraphQL interface, and a type says which abilities it has.
 
 ## How it works

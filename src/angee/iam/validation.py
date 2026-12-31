@@ -34,6 +34,7 @@ def validate_policy(policy: Policy) -> None:
     for caveat in policy.caveats.values():
         validate_caveat(caveat)
     validate_system(policy)
+    refuse_loops(policy.implied)
     for name, definition in policy.definitions.items():
         if name == SYSTEM:
             continue
@@ -72,14 +73,12 @@ def validate_system(policy: Policy) -> None:
         raise ValidationError(f"{SYSTEM} can only have roles, such as `relation editor: {USER} | {GROUP}`.")
     if SYSTEM in policy.definitions and ADMIN not in system.roles:
         raise ValidationError(f"{SYSTEM} needs the role admin.")
-    for role in policy.implied.keys() - {*system.roles}:
-        raise ValidationError(f"There is no role {role}, which the rule for {min(policy.implied[role])} names.")
-    refuse_loops(
-        {
-            (SYSTEM, relation.name): {(SYSTEM, role.partition("#")[2]) for role in relation.implied_by}
-            for relation in system.relations.values()
-        }
-    )
+    known = set(system.roles)
+    for definition in policy.definitions.values():
+        for relation in definition.relations.values():
+            for role in relation.implied_by:
+                if role not in known:
+                    raise ValidationError(f"There is no role {role}, which {definition.name}#{relation.name} names.")
 
 
 def validate_relation(policy: Policy, model: type[Model], relation: Relation) -> None:
@@ -225,10 +224,13 @@ def asked_of_parents(policy: Policy, definition: Definition, permission: str) ->
     return needed
 
 
-def refuse_loops(graph: Mapping[tuple[str, str], Iterable[tuple[str, str]]]) -> None:
-    """Refuse a permission that needs itself, given as {(type, permission): those it needs}."""
+def refuse_loops[T: (str, tuple[str, str])](graph: Mapping[T, Iterable[T]]) -> None:
+    """Refuse a role or permission that depends on itself."""
     try:
         TopologicalSorter(graph).prepare()
     except CycleError as error:
-        type, name = error.args[1][0]
+        node = error.args[1][0]
+        if isinstance(node, str):
+            raise ValidationError(f"{node} would imply itself.") from None
+        type, name = node
         raise ValidationError(f"{type}: {name} depends on itself.") from None

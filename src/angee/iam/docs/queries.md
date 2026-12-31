@@ -33,7 +33,7 @@ A manager of your own is filtered too, as long as its queryset extends `BaseQuer
 - **Models that don't extend `BaseModel`,** such as Django's own `auth.Group`. Use `iam.Group` and `iam.Permission`, which are filtered.
 - **Raw SQL.**
 - **The table behind a many-to-many field,** when you write to it directly, as in `Note.tags.through.objects.create(…)`. Use `note.tags.add(…)`, which is checked.
-- **`@computed` fields.** Their value is stored once for everyone, so it is always calculated from all records.
+- **`@computed` fields.** They store one value for everyone. Use [unscoped inputs](../../base/README.md#stored-computed-fields) for related records.
 - **Uniqueness.** A duplicate of a hidden record is refused, which does tell that it exists.
 
 **Removing many-to-many links** touches only what the user may view. `project.members.set([ann])` and `project.members.clear()` keep the members they can't see, without an error.
@@ -134,7 +134,11 @@ These parts of Django aren't documented, so check this addon with every new vers
 | | Used to |
 |---|---|
 | `Query.join_class`, `where` and `alias_map` | Add the conditions |
-| `Query.get_compiler`, `SQLCompiler.compile` and `Col` | Write the `WITH`, and leave out fields the user can't see |
+| `Query.get_compiler`, `SQLCompiler.compile` and `Col` | Write the `WITH` and mask fields the user can't see |
+| `Query.resolve_ref`, `Col.identity` and `Col.relabeled_clone` | Keep field rules on `OuterRef` and match selected columns in unions |
+| `Query._gen_cols` | Find the fields an expression reads, including references to the outer query |
+| `SQLCompiler.get_default_columns` and `get_select_from_parent` | Select inherited fields separately when parent and child need their own values |
 | `Model.save_base` | Ask the rule for every way to save one record |
 | `QuerySet(model, query)` and `select_for_update(of=…)` | Ask the rules about stored records, and lock them |
-| `connection.run_on_commit` and `atomic_blocks` | Notice that a change to someone's access was rolled back |
+| `QuerySet._not_support_combined_queries` and `_fields` | Preserve Django's restrictions on bulk writes |
+| `connection.run_on_commit` | Discard access read in a transaction after a commit or rollback, including a savepoint rollback |

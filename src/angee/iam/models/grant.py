@@ -1,30 +1,38 @@
 from collections import defaultdict
 from collections.abc import Sequence
-from typing import Any
+from contextvars import ContextVar
+from typing import Any, ClassVar
 
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import DEFAULT_DB_ALIAS, models
-from django.db.models import Count, Q
+from django.db.models import Q
 
 from angee.base.models import BaseModel, BaseQuerySet, UnscopedManager
 from angee.iam.access import Ids
-from angee.iam.models.role import Role
-from angee.iam.policy import model_of, reach
+from angee.iam.models.rule import ZedDefinition
+from angee.iam.policy import model_of
 
-MANY = 1000  # With more grants of one role than this, the ids of their records stay in the database.
+MANY = 100  # Beyond this, keep the ids in the database instead of repeating them in every query.
 
 
 class GrantsField(GenericRelation):
     """The grants on a record, which Django deletes together with it."""
 
+    # Django's collector doesn't forward delete(keep_parents=True) to generic relations.
+    keep_parents_of: ClassVar[ContextVar[models.Model | None]] = ContextVar("keep_parents_of", default=None)
+
     def bulk_related_objects(self, objs: Sequence[models.Model], using: str = DEFAULT_DB_ALIAS) -> models.QuerySet[Any]:
-        # A record of a child model may also have been shared as a record of its parent.
-        types = ContentType.objects.get_for_models(self.model, *self.model._meta.all_parents).values()
-        ids = [obj.pk for obj in objs]
-        return self.related_model._base_manager.using(using).filter(content_type__in=types, object_id__in=ids)
+        grants = super().bulk_related_objects(objs, using)
+        # A child may have been shared as its parent, whose primary key can differ.
+        if objs and self.model._meta.all_parents and objs[0] is not self.keep_parents_of.get():
+            types = ContentType.objects.db_manager(using).get_for_models(*self.model._meta.all_parents)
+            for parent, kind in types.items():
+                ids = [parent._meta.pk.value_from_object(obj) for obj in objs]
+                grants |= self.related_model._base_manager.using(using).filter(content_type=kind, object_id__in=ids)
+        return grants
 
 
 class GrantQuerySet(BaseQuerySet["Grant"]):
@@ -33,18 +41,17 @@ class GrantQuerySet(BaseQuerySet["Grant"]):
 
         Without a content type, the role is on the whole system.
         """
-        ids: dict[tuple[int | None, str], Ids] = {}
-        few = Q()
-        for type, role, count in self.order_by().values_list("content_type", "role__name").annotate(Count("pk")):
-            if type and count > MANY:
-                ids[type, role] = self.filter(content_type=type, role__name=role).values("object_id")
-            else:
-                few |= Q(content_type=type, role__name=role)
-        if few:
-            found = defaultdict(set)
-            for type, role, id in self.filter(few).values_list("content_type", "role__name", "object_id"):
-                found[type, role].add(id)
-            ids |= found
+        grants = self.order_by()
+        rows = list(grants.values_list("content_type", "role__name", "object_id")[: MANY + 1])
+        if len(rows) > MANY:
+            roles = grants.values_list("content_type", "role__name", "role_id").distinct()
+            return {
+                (kind, role): [grants.filter(content_type=kind, role_id=role_id).values("object_id")]
+                for kind, role, role_id in roles
+            }
+        ids = defaultdict(set)
+        for kind, role, pk in rows:
+            ids[kind, role].add(pk)
         return {place: [records] for place, records in ids.items()}
 
 
@@ -84,8 +91,14 @@ class Grant(BaseModel):
     def clean(self) -> None:
         """Refuse a role on a record of another model, where it would do nothing."""
         super().clean()
+        if not self.content_type:
+            return
         # A role that an admin made is for the records of the roles it implies.
-        roles = [self.role.name] if "#" in self.role.name else reach([self.role.name], Role.unscoped.implied())
+        role = self.role.name
+        roles = {role}
+        if "#" not in role:
+            policy = ZedDefinition.unscoped.db_manager(self._state.db).policy()
+            roles = policy.roles_for(role)
         models = {model_of(name.partition("#")[0]) for name in roles if "#" in name}
-        if self.content_type and self.content_type.model_class() not in models:
+        if self.content_type.model_class() not in models:
             raise ValidationError({"role": "This role is for records of another model."})

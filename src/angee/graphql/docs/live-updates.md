@@ -26,6 +26,8 @@ It receives the answer at once, and the whole new answer each time it changes, a
 
 For events rather than a result, such as the words of a chat answer, write an ordinary [`@strawberry.subscription`](https://strawberry.rocks/docs/general/subscriptions). It may stay open for hours, so read data inside `with user_context(get_current_user()):` each time. Otherwise it goes on with the permissions the user had when it began.
 
+Notifications follow the transaction on the database that was written. Rolling back a savepoint discards its notifications. When upgrading Django, check `run_on_commit` and `savepoint_ids`. We use them to send one message for consecutive writes that commit together, including bulk deletes.
+
 ## Running it
 
 `uvicorn angee.server.asgi:application` answers HTTP and WebSockets, both at the address of each [schema](schemas.md).

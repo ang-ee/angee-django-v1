@@ -158,5 +158,6 @@ def parse(text: str) -> Policy:
 def save(text: str) -> None:
     """Change the definitions and caveats in a text, all together. Refuse them if they don't fit the other rules."""
     changes, rules = parse(text), ZedDefinition.unscoped
+    rules.lock_policy()
     validate_policy(rules.policy() | changes)
     rules.write(changes, is_edited=True)

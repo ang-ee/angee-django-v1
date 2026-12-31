@@ -63,6 +63,19 @@ This is the final model, with the fields of every addon. [django-compose](https:
 
 `from notes.models import Note` would keep the declaration there, without `objects` and the fields of other addons.
 
+## Stored computed fields
+
+A field declared with `computedfields.models.computed` has one value for the record. When it depends on other records, read them with a fresh `unscoped` queryset. A related manager may reuse rows prefetched for the current user.
+
+```python
+@computed(models.IntegerField(default=0), depends=[("items", ["amount"])], default_on_create=True)
+def total(self) -> int:
+    items = self.items.model.unscoped.filter(basket_id=self.pk)
+    return items.aggregate(total=models.Sum("amount", default=0))["total"]
+```
+
+For a total that depends on what the current user can see, use a queryset annotation.
+
 ## Rules
 
 - **Call the parent with `super().save()`,** never `super(Note, self).save()`: `Note` is the final model by then, so it would call itself.
@@ -72,3 +85,7 @@ This is the final model, with the fields of every addon. [django-compose](https:
 - **Run `manage.py compose`** after changing a model, before `makemigrations`.
 
 [Extending another addon](../graphql/docs/extensions.md) shows how the added fields reach the API.
+
+## When Django changes
+
+Check `WriteQuerySet` against Django's `update()` and `delete()`. It uses `_for_write` for routing and clears `_result_cache` on the original queryset. For a checked update, `Query.clear_where()`, `reset_refcounts()` and `add_filter()` keep the annotations and replace the selection with the ids that passed the check.

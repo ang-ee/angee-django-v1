@@ -11,7 +11,7 @@ from django.db.models import Q
 
 from angee.base.current_user import sudo
 from angee.base.models import BaseModel, BaseQuerySet
-from angee.iam.access import Access, access_of
+from angee.iam.access import NOBODY, Access, access_of
 from angee.iam.models.grant import Grant, GrantQuerySet
 from angee.iam.models.role import Role
 from angee.iam.models.rule import ZedDefinition
@@ -78,9 +78,16 @@ class User(BaseModel, auth.AbstractUser):
     @sudo
     def read_access(self) -> Access:
         """Read all that decides what they may do, so that a question about a whole model needs no query."""
-        groups = dict(self.groups.values_list("name", "pk"))
-        given = Q(pk__in=self.user_permissions.all()) | Q(group__in=groups.values())
-        permissions = auth.Permission.objects.filter(given).values_list("content_type__app_label", "codename")
+        # The request's user may have been disabled or deleted since it was loaded.
+        active = type(self)._base_manager.filter(pk=self.pk, is_active=True)
+        memberships = active.values_list("groups__name", "groups__pk")
+        if not memberships:
+            return NOBODY
+        groups = {name: pk for name, pk in memberships if pk is not None}
+        given = Q(pk__in=self.user_permissions.values("pk")) | Q(group__in=groups.values())
+        permissions = (
+            auth.Permission.objects.filter(given).order_by().values_list("content_type__app_label", "codename")
+        )
         # Not `objects`: if there are many, they become a part of later queries, outside this `sudo`.
         grants = Grant.unscoped.filter(Q(user=self) | Q(group__in=groups.values()))
         ContentType.objects.get_for_models(*apps.get_models())  # Django remembers them.
@@ -90,7 +97,6 @@ class User(BaseModel, auth.AbstractUser):
             groups=set(groups),
             permissions={f"{app}.{codename}" for app, codename in permissions},
             roles=grants.by_role(),
-            implied=Role.unscoped.implied(),
         )
 
     # Django's own would ask `is_superuser` in async code, and that may need the database.

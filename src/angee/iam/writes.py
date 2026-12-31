@@ -16,8 +16,7 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core.exceptions import PermissionDenied
 from django.db import router, transaction
 from django.db.models import BooleanField, ExpressionWrapper, Field, Model, Q, QuerySet
-from django.db.models.signals import m2m_changed
-from django.dispatch import receiver
+from django.db.models.sql import Query
 
 from angee.base import current_user
 from angee.base.models import StampedModel
@@ -114,6 +113,78 @@ class Writer:
             raise PermissionDenied(f"You may not change the {name} of this {options.verbose_name}.")
         raise PermissionDenied(f"You may not {permission.replace('_', ' ')} this {options.verbose_name}.")
 
+    def readable_inputs(self, names: set[str], values: dict[str, Any] | None, query: Query | None) -> Q:
+        """An assignment like title=F("body") reads the stored value, so it needs permission to see it."""
+        hidden = self.access.hidden_fields(self.model)
+        if not hidden or not values:
+            return EVERY
+        inputs = (
+            values[name] if name in values else values.get(self.model._meta.get_field(name).attname) for name in names
+        )
+        expressions = [value for value in inputs if hasattr(value, "resolve_expression")]
+        if not expressions:
+            return EVERY
+        # Resolve against a copy for aliases and OuterRef. Django still compiles the original assignments.
+        source = query.clone() if query is not None else Query(self.model)
+        resolved = (value.resolve_expression(source, for_save=True) for value in expressions)
+        fields = {col.target.name for col in source._gen_cols(resolved, include_external=True)}
+        return reduce(and_, (hidden[name] for name in fields & hidden.keys()), EVERY)
+
+    @contextmanager
+    def saving(
+        self,
+        ids: Callable[[], Collection[Any]],
+        fields: Collection[str] | None = None,
+        free: Collection[str] = (),
+        *,
+        values: dict[str, Any] | None = None,
+        query: Query | None = None,
+    ) -> Iterator[None]:
+        """In the caller's transaction, check `change` on stored rows and `add` on new ones.
+
+        Read the ids again after the write, when new records have theirs. The fields a method
+        already changed under its own permission are free to save.
+        """
+        free = set(free)
+        names = written_fields(self.model, fields)
+        own = {name for name in names if f"change_{name}" in self.rule.permissions}  # These don't need `change`.
+        special = own | names & {*self.links, *self.access.hidden_fields(self.model)}
+        watched = names if own or free else special
+        may_change = {f"may_change_{name}": self.to_change(name) for name in special}
+        change = EVERY if self.is_free("change") else self.condition("change")
+        questions = {"may_change": change, **may_change}
+        if (readable := self.readable_inputs(names, values, query)) != EVERY:
+            questions["may_read_inputs"] = readable
+        before = self.read(self.to_ask(ids()), watched, lock=True, **questions)
+        for row in before.values():
+            if not row.get("may_read_inputs", True) or not (own or free or row["may_change"]):
+                self.refuse("change")
+        yield
+        saved = ids()
+        if None in saved:  # The database didn't say which records it made, so there is nothing to ask about.
+            self.refuse("add")
+        if not watched and before.keys() == set(saved):  # There is nothing else to ask.
+            return
+        add = EVERY if self.is_free("add") else self.condition("add")
+        after = self.read(self.to_ask(saved), watched, may_add=add, **may_change)
+        for id, row in after.items():
+            stored = before.get(id)
+            if not stored:
+                if not row["may_add"]:
+                    self.refuse("add")
+                for name in sorted(own - free):
+                    if not row[f"may_change_{name}"] and row[name] != default(self.model, name):
+                        self.refuse("change", name)
+                continue
+            changed = {name for name in watched if stored[name] != row[name]}
+            if not changed and not free and not stored["may_change"]:
+                self.refuse("change")
+            for name in sorted(changed - free):
+                if not stored[f"may_change_{name}" if name in special else "may_change"]:
+                    self.refuse("change", name)
+                if self.leads_to_record(name) and not row["may_add"]:
+                    self.refuse("add")
+
 
 def writer(model: type[Model], using: str | None = None) -> Writer | None:
     """Return who writes, or None if they may write everything."""
@@ -126,57 +197,13 @@ def writer(model: type[Model], using: str | None = None) -> Writer | None:
 
 
 @contextmanager
-def checked_save(
-    model: type[Model],
-    ids: Callable[[], Collection[Any]],
-    fields: Collection[str] | None = None,
-    using: str | None = None,
-    free: Collection[str] = (),
-) -> Iterator[None]:
-    """Surround the saving of records. Those in the database need `change`, the others `add`.
-
-    `ids` is called twice, because a new record has no id before. Without `fields`, all are written. The `free` ones
-    need no permission.
-    """
-    if not (user := writer(model, using)):
+def checked_save(record: Model, using: str, fields: Collection[str] | None, free: Collection[str]) -> Iterator[None]:
+    """Check one save on the database Django chose for it."""
+    if not (user := writer(type(record), using)):
         yield
         return
-
-    free = set(free)
-    names = written_fields(model, fields)
-    own = {name for name in names if f"change_{name}" in user.rule.permissions}  # These don't need `change`.
-    special = own | names & {*user.links, *user.access.hidden_fields(user.model)}
-    watched = names if own or free else special
-    may_change = {f"may_change_{name}": user.to_change(name) for name in special}
-    with transaction.atomic(user.using):
-        change = EVERY if user.is_free("change") else user.condition("change")
-        before = user.read(user.to_ask(ids()), watched, lock=True, may_change=change, **may_change)
-        if not own and not free and not all(row["may_change"] for row in before.values()):
-            user.refuse("change")
+    with transaction.atomic(using), user.saving(lambda: [record.pk], fields, free, values=record.__dict__):
         yield
-        if None in ids():  # The database didn't say which records it made, so there is nothing to ask about.
-            user.refuse("add")
-        if before.keys() == set(ids()) and not watched:  # There is nothing else to ask.
-            return
-        add = EVERY if user.is_free("add") else user.condition("add")
-        after = user.read(user.to_ask(ids()), watched, may_add=add, **may_change)
-        for id, row in after.items():
-            stored = before.get(id)
-            if not stored:
-                if not row["may_add"]:
-                    user.refuse("add")
-                for name in sorted(own - free):
-                    if not row[f"may_change_{name}"] and row[name] != default(user.model, name):
-                        user.refuse("change", name)
-                continue
-            changed = {name for name in watched if stored[name] != row[name]}
-            if not changed and not free and not stored["may_change"]:
-                user.refuse("change")
-            for name in sorted(changed - free):
-                if not stored[f"may_change_{name}" if name in special else "may_change"]:
-                    user.refuse("change", name)
-                if user.leads_to_record(name) and not row["may_add"]:
-                    user.refuse("add")
 
 
 def written_fields(model: type[Model], names: Collection[str] | None) -> set[str]:
@@ -195,32 +222,36 @@ def default(model: type[Model], name: str) -> Any:
 
 
 @contextmanager
-def checked[R](model: type[Model], permission: str, records: R, fields: Collection[str] = ()) -> Iterator[R]:
-    """Surround a write of many records, and return those to write. One refusal stops all of it."""
-    using = getattr(records, "db", None)
+def checked(
+    model: type[Model], permission: str, records: Iterable[Model], using: str, values: dict[str, Any] | None = None
+) -> Iterator[list[Any] | None]:
+    """Surround a write of many records and yield the ids selected for checking. One refusal stops all of it."""
     if not (user := writer(model, using)):
-        yield records
+        yield None
         return
     if permission == "add":
-        with checked_save(model, lambda: [record.pk for record in records]):  # type: ignore[attr-defined]
-            yield records
+        with user.saving(lambda: [record.pk for record in records]):
+            yield None
         return
     assert isinstance(records, QuerySet)
-    with transaction.atomic(user.using):
+    records._not_support_combined_queries("delete" if permission == "delete" else "update")
+    # Django rejects these on the original queryset. Its collector will only see the ids.
+    if permission == "delete" and (records._fields is not None or records.query.distinct_fields):
+        raise TypeError("Cannot call delete() after values(), values_list() or distinct(*fields).")
+    with transaction.atomic(using):
         # By their ids, so that the write can't reach a record that wasn't asked about.
         ids = list(records.order_by().values_list("pk", flat=True))
         if permission == "delete":
             if not user.is_free("delete"):
                 user.require("delete", user.to_ask(ids))
-            rows = model._base_manager.using(user.using).filter(pk__in=ids)
             with current_user.sudo():  # Django also deletes or empties what depends on them.
-                yield rows  # type: ignore[misc]
+                yield ids
         else:
-            with checked_save(model, lambda: ids, fields, user.using):
-                yield records.filter(pk__in=ids)
+            assert values is not None
+            with user.saving(lambda: ids, values.keys(), values=values, query=records.query):
+                yield ids
 
 
-@receiver(m2m_changed)
 def check_links(
     sender: type[Model],
     instance: Model,
@@ -232,13 +263,12 @@ def check_links(
     **kwargs: Any,
 ) -> None:
     """Changing a many-to-many field changes the record that has the field, whichever side it is done from."""
-    source = model if reverse else type(instance)
-    fields = [field for field in source._meta.many_to_many if field.remote_field.through is sender]
-    if not action.startswith("pre_") or pk_set == set() or not fields or not sender._meta.auto_created:
+    if not action.startswith("pre_") or pk_set == set():
         return
+    source = model if reverse else type(instance)
     if not (user := writer(source, using)):
         return
-    [field] = fields
+    [field] = [field for field in source._meta.many_to_many if field.remote_field.through is sender]
     ids: Collection[Any] = [instance.pk]
     if reverse and pk_set is None:  # `tag.notes.clear()`
         links = sender._base_manager.using(using).filter(**{field.m2m_reverse_field_name(): instance})  # type: ignore[attr-defined]

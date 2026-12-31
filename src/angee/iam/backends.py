@@ -32,13 +32,25 @@ class PermissionBackend(ModelBackend):
         return await sync_to_async(self.has_perm)(*args, **kwargs)
 
     def get_all_permissions(self, user: User | AnonymousUser, obj: Model | None = None) -> set[str]:
-        """Return those for whole models, also from their roles. `has_module_perms` uses them too."""
-        if obj is not None or user.is_superuser:
-            return super().get_all_permissions(user, obj)  # type: ignore[arg-type]
-        return access_of(user).permissions
+        """Include whole-model permissions given by the rules."""
+        if obj is not None:
+            return set()
+        access = access_of(user)
+        django = super().get_all_permissions(user) if access.is_admin else access.permissions  # type: ignore[arg-type]
+        return django.union(access.rule_permissions())
 
     async def aget_all_permissions(self, *args: Any, **kwargs: Any) -> set[str]:
         return await sync_to_async(self.get_all_permissions)(*args, **kwargs)
+
+    def has_module_perms(self, user: User | AnonymousUser, app_label: str) -> bool:
+        """Check the requested app without evaluating rules for every installed app."""
+        access = access_of(user)
+        if access.is_admin or any(name.startswith(f"{app_label}.") for name in access.permissions):
+            return True
+        return any(access.rule_permissions(app_label))
+
+    async def ahas_module_perms(self, *args: Any, **kwargs: Any) -> bool:
+        return await sync_to_async(self.has_module_perms)(*args, **kwargs)
 
     # This finds out who the current user is, so there is none yet.
     def get_user(self, user_id: int) -> User | None:  # type: ignore[override]

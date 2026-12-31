@@ -2,22 +2,21 @@
 
 import logging
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from functools import reduce
 from operator import and_, or_
 from typing import Any
 
+from django.apps import apps
+from django.contrib.auth import get_permission_codename
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models import Model, Q, QuerySet
-from django.db.models.signals import m2m_changed, post_delete, post_save
-from django.dispatch import receiver
 
 from angee.base import current_user
-from angee.base.signals import rows_written
 from angee.iam.cte import CTEQuery, SharedSubquery
-from angee.iam.policy import ADMIN, ANY, SELF, SYSTEM, Definition, Policy, Relation, Source, reach
+from angee.iam.policy import ADMIN, ANY, SELF, SYSTEM, Definition, Policy, Relation, Source
 
 logger = logging.getLogger(__name__)
 
@@ -28,32 +27,28 @@ NO_RULE = Definition("", relations={}, permissions={})
 type Ids = Collection[int] | QuerySet[Any]
 
 
+def permission_name(model: type[Model], action: str) -> str:
+    return f"{model._meta.app_label}.{get_permission_codename(action, model._meta)}"
+
+
 def access_of(user: current_user.User) -> Access:
     """Return what the user may do, read once per block of `user_context`: a request, or an operation on a WebSocket."""
     if not user.is_active:  # An anonymous visitor isn't either.
         return NOBODY
-    cache = current_user.cache().setdefault("access", {})
+    cache = current_user.cache().setdefault(Access, {})
     access: Access | None
     access, hooks = cache.get(user.pk, (None, None))
-    # A rollback may undo a change to access. Django then replaces its list of `on_commit` hooks, which tells us.
+    # Access read inside atomic() can include uncommitted grants. Django replaces this list
+    # on commit and rollback, including a rollback to a savepoint.
     if access is None or hooks is not None and hooks is not connection.run_on_commit:
         access = user.read_access()  # type: ignore[attr-defined]  # `iam.User` has it.
-        cache[user.pk] = access, connection.run_on_commit if changed_in_this_transaction() else None
+        cache[user.pk] = access, connection.run_on_commit if connection.in_atomic_block else None
     return access
 
 
-@receiver([post_save, post_delete, m2m_changed, rows_written])
-def forget_access(sender: type[Model], **kwargs: Any) -> None:
-    """Read the access again after a change to users, groups, roles, rules or grants."""
-    models = sender._meta.concrete_model or sender, *sender._meta.all_parents  # The sender may be a proxy or a child.
-    if any(model._meta.app_label in ("auth", "iam") for model in models):
-        current_user.forget("access")
-        connection.access_changed_in = connection.atomic_blocks[:1]  # type: ignore[attr-defined]
-
-
-def changed_in_this_transaction() -> bool:
-    """Say whether access changed since the outermost `atomic` began, which stands for the transaction."""
-    return connection.in_atomic_block and connection.atomic_blocks[:1] == getattr(connection, "access_changed_in", None)
+def forget_access(**kwargs: Any) -> None:
+    """An access change applies to the next query, even before the transaction commits."""
+    current_user.forget(Access)
 
 
 @dataclass(eq=False)
@@ -66,7 +61,6 @@ class Access:
     permissions: set[str] = field(default_factory=set)  # Django's own, such as "notes.view_note", for every record.
     # Where they have which role, as {(content type, role): ids}. Without a content type, it is on the whole system.
     roles: dict[tuple[int | None, str], list[Ids]] = field(default_factory=dict)
-    implied: dict[str, set[str]] = field(default_factory=dict)  # The roles that others imply, from `Role.implies`.
     conditions: dict[tuple[type[Model], str], Q] = field(default_factory=dict, init=False)
     hidden: dict[type[Model], dict[str, Q]] = field(default_factory=dict, init=False)
 
@@ -74,12 +68,23 @@ class Access:
         """Add the roles that theirs imply, on the same records."""
         given, self.roles = self.roles, defaultdict(list)
         for (type, role), records in given.items():
-            for name in reach([role], self.implied, self.policy.implied):
+            for name in self.policy.roles_for(role):
                 self.roles[type, name] += records
 
     @property
     def is_admin(self) -> bool:
         return (None, ADMIN) in self.roles
+
+    def rule_permissions(self, app_label: str | None = None) -> Iterator[str]:
+        """Yield the permissions the rules give on every record of a model."""
+        for model in apps.get_models():
+            if app_label is not None and model._meta.app_label != app_label:
+                continue
+            # A proxy can be asked under either name, e.g. auth.view_group and iam.view_group.
+            rule = self.policy.by_model.get(model._meta.concrete_model, NO_RULE)
+            for name in rule.permissions:
+                if self.condition(model, name) == EVERY:
+                    yield permission_name(model, name)
 
     def records[M: Model](self, model: type[M], permission: str) -> QuerySet[M]:
         """Return a queryset of the records of `model` that they may `view`, `change` and so on."""
@@ -120,8 +125,7 @@ class Access:
         """Return the condition for a permission, such as `view = change + viewer + folder->view`."""
         definition = self.policy.by_model.get(model, NO_RULE)
         included, ways = definition.expand(permission)
-        options = model._meta
-        if any(f"{options.app_label}.{name}_{options.model_name}" in self.permissions for name in included):
+        if any(permission_name(model, name) in self.permissions for name in included):
             return EVERY
 
         conditions: list[Q] = []
@@ -223,6 +227,8 @@ def without_joins(model: type[Model], condition: Q) -> Q:
 
     It is added to a query whose joins are already chosen.
     """
+    if condition in (EVERY, NONE):
+        return condition
     rows = model._base_manager.filter(condition)
     tables = sum(count > 0 for count in rows.query.alias_refcount.values())
     return Q(pk__in=rows.values("pk")) if tables > 1 else condition

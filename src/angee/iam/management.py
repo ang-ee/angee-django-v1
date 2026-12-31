@@ -14,6 +14,7 @@ from angee.base.current_user import sudo
 from angee.iam import zed
 from angee.iam.models import ZedCaveat, ZedDefinition
 from angee.iam.policy import Policy
+from angee.iam.validation import refuse_loops
 
 
 def shipped_policy() -> Policy:
@@ -48,6 +49,8 @@ def load_rules(
 
     shipped = shipped_policy()
     with transaction.atomic(using):
+        rules = ZedDefinition.unscoped.db_manager(using)
+        rules.lock_policy()
         changes = Policy()
         for model, files, changed in (
             (ZedDefinition, shipped.definitions, changes.definitions),
@@ -62,4 +65,5 @@ def load_rules(
                     changed[name] = rule
                 elif row.is_edited and row.content != rule.as_json():
                     stdout.write(f"  {name} was edited here, so it stays as it is. The app's own version differs.\n")
-        ZedDefinition.unscoped.db_manager(using).write(changes, is_edited=False)
+        rules.write(changes, is_edited=False)
+        refuse_loops(rules.policy().implied)

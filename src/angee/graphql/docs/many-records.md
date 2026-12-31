@@ -1,12 +1,12 @@
 # Changing many records
 
-An addon writes a mutation for one record. The same mutation serves a selection of any size:
+An addon writes a mutation for one record. A client can call it several times in one request.
 
 | Selected | How |
 |---|---|
 | One record | The mutation |
 | Some records, up to about 100 | The mutation once per record, in one request |
-| Everything that matches a filter | The mutation once per record, run by the server in the background |
+| Everything that matches a filter | Proposed background mutation |
 
 ## Some records
 
@@ -23,7 +23,7 @@ Each succeeds or fails alone. A refused one is `null`, and its error has its nam
 
 ## Everything that matches
 
-Every resource has a `run_for_…` mutation:
+**Proposal.** Resources could offer a `run_for_…` mutation. It isn't in the schema yet.
 
 ```graphql
 mutation {

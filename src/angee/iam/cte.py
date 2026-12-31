@@ -5,11 +5,12 @@ With it, the query starts with a common table expression (CTE), `WITH records0_v
 refers to that name.
 """
 
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Hashable, Sequence
 from contextvars import ContextVar
-from functools import partial
+from functools import cache
 from typing import Any
 
+from django.db import connections
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Expression
 from django.db.models.sql import Query
@@ -21,16 +22,55 @@ type Sql = tuple[str, Sequence[Any]]
 _ctes: ContextVar[dict[Hashable, tuple[str, str, Sequence[Any]]] | None] = ContextVar("ctes", default=None)
 
 
+class CTECompiler(SQLCompiler):
+    """Collect shared subqueries while Django writes SQL, then put them in the WITH."""
+
+    nested = False
+
+    def as_sql(self, *args: Any, **kwargs: Any) -> Sql:
+        if _ctes.get() is not None:  # The query around this one writes the WITH.
+            return super().as_sql(*args, **kwargs)
+        ctes: dict[Hashable, tuple[str, str, Sequence[Any]]] = {}
+        with _ctes.set(ctes):
+            sql, params = super().as_sql(*args, **kwargs)
+        if not ctes:
+            return sql, params
+
+        explain = ""
+        if info := self.query.explain_info:
+            explain = self.connection.ops.explain_query_prefix(info.format, **info.options) + " "
+        parts = ", ".join(f"{name} AS {cte_sql}" for name, cte_sql, _ in ctes.values())
+        sql = f"{explain}WITH {parts} {sql.removeprefix(explain)}"
+        if self.nested:  # A part of a union may not start with WITH on SQLite.
+            sql = f"SELECT * FROM ({sql}) AS filtered"
+        return sql, (*(param for _, _, cte_params in ctes.values() for param in cte_params), *params)
+
+
+@cache
+def compiler_for_backend(compiler: type[CTECompiler], native: type[SQLCompiler]) -> type[CTECompiler]:
+    """Keep the database's own compiler methods in the superclass chain."""
+    if issubclass(compiler, native):
+        return compiler
+    return type(compiler.__name__, (compiler, native), {})
+
+
 class CTEQuery(Query):
     """A query that can start with a WITH."""
+
+    compiler_class = CTECompiler
 
     def get_compiler(
         self, using: str | None = None, connection: BaseDatabaseWrapper | None = None, elide_empty: bool = True
     ) -> SQLCompiler:
-        compiler: SQLCompiler = super().get_compiler(using, connection, elide_empty)
-        # Each database has compiler classes of its own, so this replaces the method and not the class.
-        # Django passes a connection only for a query inside another one.
-        compiler.as_sql = partial(write_sql, compiler, compiler.as_sql, nested=connection is not None)  # type: ignore[method-assign]
+        if using is None and connection is None:
+            raise ValueError("Need either using or connection")
+        nested = connection is not None  # Django passes the connection to queries inside another one.
+        if using:
+            connection = connections[using]
+        assert connection is not None
+        compiler_class = compiler_for_backend(self.compiler_class, connection.ops.compiler(self.compiler))
+        compiler = compiler_class(self, connection, using, elide_empty)
+        compiler.nested = nested
         return compiler
 
 
@@ -51,23 +91,3 @@ class SharedSubquery(Expression):
             ctes[self.key] = connection.ops.quote_name(f"records{len(ctes)}_{self.name}"), sql, params
         name, _, _ = ctes[self.key]
         return f"(SELECT * FROM {name})", ()
-
-
-def write_sql(compiler: SQLCompiler, as_sql: Callable[..., Sql], *args: Any, nested: bool, **kwargs: Any) -> Sql:
-    """Return the compiler's SQL, with the WITH in front."""
-    if _ctes.get() is not None:  # It is itself a part, and the query around it writes the WITH.
-        return as_sql(*args, **kwargs)
-    ctes: dict[Hashable, tuple[str, str, Sequence[Any]]] = {}
-    with _ctes.set(ctes):
-        sql, params = as_sql(*args, **kwargs)
-    if not ctes:
-        return sql, params
-
-    explain = ""
-    if info := compiler.query.explain_info:
-        explain = compiler.connection.ops.explain_query_prefix(info.format, **info.options) + " "
-    parts = ", ".join(f"{name} AS {cte_sql}" for name, cte_sql, _ in ctes.values())
-    sql = f"{explain}WITH {parts} {sql.removeprefix(explain)}"
-    if nested:  # A part of a union may not start with WITH on SQLite.
-        sql = f"SELECT * FROM ({sql}) AS filtered"
-    return sql, (*(param for _, _, cte_params in ctes.values() for param in cte_params), *params)

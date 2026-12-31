@@ -107,6 +107,8 @@ permission view_remark = change
 
 So whoever wrote a note may change its title, but only those who may change the folder can pin it. If one field in a `save()` isn't allowed, nothing is saved. Saving a note whose `remark` you can't see leaves the remark as it is.
 
+An assignment such as `update(title=F("remark"))` reads the stored remark. It raises `PermissionDenied` if the user can't read that field on every selected record. The same applies to expressions passed to `save()`.
+
 ## Methods
 
 `@permission_required` on a model's method asks for the permission of the same name:

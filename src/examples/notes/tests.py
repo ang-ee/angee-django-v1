@@ -4,9 +4,13 @@ from typing import Any
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
+from django.db import transaction
+from django.db.models import F, OuterRef, Subquery
 from django.test import TestCase
 
 from angee.base.current_user import sudo, user_context
+from angee.graphql.changes import mutation_tables
+from angee.graphql.schemas import schemas
 from angee.iam import zed
 from angee.iam.models import Grant, Role, User, ZedDefinition
 from examples.notes.models import Folder, Note
@@ -69,8 +73,41 @@ class PermissionTests(TestCase):
             Grant.objects.create(role=helper, user=self.bob)
         with user_context(self.bob):
             self.assertIn(self.private, Note.objects.all())
+            self.assertTrue(self.bob.has_module_perms("notes"))
+            self.assertIn("notes.view_note", self.bob.get_all_permissions())
             with self.assertRaises(PermissionDenied):
                 self.private.save()
+
+    def test_access_follows_the_transaction(self) -> None:
+        with user_context(self.admin):
+            self.assertTrue(self.admin.is_superuser)
+            with transaction.atomic():
+                User.objects.filter(pk=self.admin.pk).update(is_active=False)
+                self.assertFalse(self.admin.is_superuser)
+                self.assertFalse(Note.objects.exists())
+                transaction.set_rollback(True)
+            self.assertTrue(self.admin.is_superuser)
+
+    def test_role_implications_cannot_loop_through_rules_and_database(self) -> None:
+        with user_context(self.admin):
+            editor = Role.objects.get(name="iam/system#editor")
+            viewer = Role.objects.get(name="iam/system#viewer")
+            helper = Role.objects.create(name="helper")
+            viewer.implies.add(helper)
+            for related, role in ((helper.implies, editor), (editor.implied_by, helper)):
+                with self.assertRaisesMessage(ValidationError, "would imply itself"), transaction.atomic():
+                    related.add(role)
+
+            system = ZedDefinition.objects.get(name="iam/system").as_zed()
+            zed.save(system.replace(" | iam/system#editor", ""))
+            helper.implies.add(editor)
+            with self.assertRaisesMessage(ValidationError, "would imply itself"):
+                zed.save(system)
+            grant = Grant(role=helper, user=self.bob, record=self.private)
+            grant.clean()
+            grant.save()
+        with user_context(self.bob):
+            self.assertTrue(self.bob.has_perm("notes.change_note", self.private))
 
     def test_refused_changes_leave_everything_as_it_was(self) -> None:
         with user_context(self.bob):
@@ -84,12 +121,59 @@ class PermissionTests(TestCase):
             self.assertEqual(shared.get().title, self.shared.title)
             self.assertFalse(Note.objects.filter(title="Mine").exists())
 
+    def test_reusing_a_queryset_after_writing(self) -> None:
+        with user_context(self.alice):
+            notes = Note.objects.filter(pk=self.plan.pk)
+            self.assertEqual(list(notes), [self.plan])
+            notes.update(title="Updated")
+            self.assertEqual(list(notes)[0].title, "Updated")
+            notes.delete()
+            self.assertEqual(list(notes), [])
+
     def test_methods_and_fields(self) -> None:
         with user_context(self.bob):  # An editor of this note, but not of its folder.
             Note.objects.filter(pk=self.plan.pk).update(title="A better plan")
             for write in (self.plan.publish, lambda: Note.objects.filter(pk=self.plan.pk).update(folder=None)):
                 with self.assertRaises(PermissionDenied):
                     write()
+
+    def test_a_hidden_field_in_a_subquery_and_an_update(self) -> None:
+        with user_context(self.admin):
+            rule = ZedDefinition.objects.get(name="notes/note").as_zed()
+            zed.save(rule.replace("permission view =", "permission view_body = delete\n    permission view ="))
+        with user_context(self.bob):
+            notes = Note.objects.filter(pk=self.plan.pk, body__isnull=True)
+            # The inner query is unscoped. Its reference to the outer note still belongs to Bob's query.
+            copy = Note.unscoped.filter(pk=OuterRef("pk")).annotate(text=OuterRef("body")).values("text")
+            note = notes.annotate(copied=Subquery(copy)).get()
+            self.assertIsNone(note.body)
+            self.assertIsNone(note.copied)
+            self.assertEqual(notes.update(title="Updated"), 1)
+            self.assertEqual(notes.get().title, "Updated")
+            with self.assertRaises(PermissionDenied):
+                notes.update(title=F("body"))
+            note.title = F("body")
+            with self.assertRaises(PermissionDenied):
+                note.save(update_fields=["title"])
+
+    def test_a_preview_reports_no_changes_in_the_surrounding_transaction(self) -> None:
+        reported: set[str] = set()
+        with user_context(self.alice), mutation_tables.set(reported), self.captureOnCommitCallbacks(execute=True):
+            folder = Folder.objects.create(name="Inbox")
+            result = schemas["console"].execute_sync(
+                'mutation($folder:ID) @preview {insert_notes_notes_one(object:{title:"Try", folder:$folder}){title}}',
+                variable_values={"folder": folder.sqid},
+            )
+            self.assertIsNone(result.errors)
+            self.assertFalse(Note.objects.filter(title="Try").exists())
+        self.assertIn(Folder._meta.db_table, reported)
+        self.assertNotIn(Note._meta.db_table, reported)
+
+    def test_a_union_ordered_by_a_selected_field(self) -> None:
+        with user_context(self.bob):
+            ids = Note.objects.order_by().values_list("pk", flat=True)
+            both = ids.filter(pk=self.plan.pk).union(ids.exclude(pk=self.plan.pk))
+            self.assertEqual(list(both.order_by(F("id"))), sorted(ids))
 
     def test_editing_a_rule(self) -> None:
         with user_context(self.admin):

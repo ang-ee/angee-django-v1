@@ -56,7 +56,7 @@ office.implies.set(Role.objects.filter(name__in=["arp/company#accountant", "arp/
 
 Whoever has the role `office` has both, and what those imply, at any depth. It counts at once.
 
-They are held at the same place. `office` in one company gives both roles in that company, and `office` on the system gives them in every company. A role that would imply itself is refused.
+They are held at the same place. `office` in one company gives both roles in that company, and `office` on the system gives them in every company. A role that would imply itself is refused, even when the loop goes through both a rule and `Role.implies`.
 
 ## Grants
 
@@ -113,6 +113,8 @@ Whoever may edit rules, or what a role implies, can give themselves any permissi
 ```python
 user.has_perm("notes.change_note", note)  # this note
 user.has_perm("notes.change_note")  # every note
+user.has_module_perms("notes")  # any whole-model permission in this app
+user.get_all_permissions()  # Django permissions and those the rules give on whole models
 ```
 
 `User.objects.with_perm()` raises an error, because rules and roles give permissions too.

@@ -26,10 +26,10 @@ class CheckedModel(models.Model):
             super().save(*args, **kwargs)
 
     @classmethod
-    def checked[R: Iterable[models.Model]](
-        cls, permission: str, records: R, fields: Collection[str] = ()
-    ) -> AbstractContextManager[R]:
-        return writes.checked(cls, permission, records, fields)
+    def checked(
+        cls, permission: str, records: Iterable[models.Model], using: str, values: dict[str, Any] | None = None
+    ) -> AbstractContextManager[list[Any] | None]:
+        return writes.checked(cls, permission, records, using, values)
 
     @contextmanager
     def checked_call(self, permission: str) -> Iterator[None]:
@@ -57,13 +57,14 @@ class CheckedModel(models.Model):
     ) -> None:
         using = using or router.db_for_write(type(self), instance=self)
         fields = None if update_fields is None else set(update_fields)
-        with writes.checked_save(type(self), lambda: [self.pk], fields, using, self.changed_by_method):
+        with writes.checked_save(self, using, fields, self.changed_by_method):
             super().save_base(raw, force_insert, force_update, using, fields)
         self.changed_by_method = ()
 
     def delete(self, using: str | None = None, keep_parents: bool = False) -> tuple[int, dict[str, int]]:
         using = using or router.db_for_write(type(self), instance=self)
-        with self.checked("delete", type(self)._base_manager.using(using).filter(pk=self.pk)):
+        rows = type(self)._base_manager.using(using).filter(pk=self.pk)
+        with self.checked("delete", rows, using), GrantsField.keep_parents_of.set(self if keep_parents else None):
             return super().delete(using, keep_parents)
 
     # A field that the user can't see is empty. Saving must not store that, nor calculate with it.
