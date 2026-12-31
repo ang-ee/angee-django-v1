@@ -116,14 +116,10 @@ class TreeMixin(models.Model):
         for manager in {*cls._meta.managers, cls._base_manager}:
             if not isinstance(manager.get_queryset(), TreeQuerySet):
                 hint = "Extend TreeQuerySet, and list TreeMixin before BaseModel."
-                errors.append(
-                    checks.Error(f"{manager} does not use TreeQuerySet.", hint=hint, obj=cls, id="angee.E004")
-                )
+                errors.append(checks.Error(f"{manager} does not use TreeQuerySet.", hint=hint, obj=cls, id="tree.E001"))
         if cls._meta.get_field("parent").remote_field.on_delete not in (CASCADE, PROTECT, RESTRICT):
             hint = "Use RESTRICT, PROTECT or CASCADE. Django would otherwise change `parent` without `ancestors`."
             errors.append(
-                checks.Error(
-                    "`parent` has another on_delete than a tree can have.", hint=hint, obj=cls, id="angee.E005"
-                )
+                checks.Error("`parent` has another on_delete than a tree can have.", hint=hint, obj=cls, id="tree.E002")
             )
         return errors

@@ -1,30 +1,22 @@
-"""Leaves out of every query what the current user may not view, also where it joins or counts another table.
+"""Leaves out of every query what the current user may not view, also where it joins or counts another table."""
 
-A field that they may not view is empty, also when the query filters or sorts by it.
-"""
-
-from collections.abc import Callable, Collection
-from contextvars import ContextVar
-from functools import cache, partial
+from collections.abc import Collection
+from functools import cache
 from typing import Any
 
 from django.apps import apps
 from django.core.exceptions import EmptyResultSet, FullResultSet
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models import BooleanField, Expression, Field, Model, Q
-from django.db.models.expressions import Col
-from django.db.models.sql import Query
+from django.db.models import BooleanField, Expression, Model, Q
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.models.sql.datastructures import BaseTable, Join
 from django.db.models.sql.where import AND, WhereNode
 
 from angee.base.models.base import BaseModelMetaclass
 from angee.iam.access import EVERY, Access, current_access, either
-from angee.iam.cte import CTECompiler, CTEQuery, Sql
+from angee.iam.cte import CTEQuery, Sql
 
 type Table = BaseTable | Join
-
-_in_rule = ContextVar("in_rule", default=False)
 
 
 class PermissionJoin(Join):
@@ -39,26 +31,16 @@ class PermissionJoin(Join):
         self.nullable = self.nullable or not self.is_parent
 
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> Sql:
+        sql, params = super().as_sql(compiler, connection)
         if self.is_parent:
-            return super().as_sql(compiler, connection)
-        # Django can't quote the text in the mask of a joined column. So this joins on the stored columns, and asks
-        # whether the user may view them in the ON clause, next to the rule.
-        stored = Join(
-            self.table_name, self.parent_alias, self.table_alias, self.join_type, self.join_field, self.nullable
-        )
-        with _in_rule.set(True):
-            sql, params = stored.as_sql(compiler, connection)
-        conditions = [viewable(self)]
-        for fields in self.join_fields:
-            for alias, field in zip((self.parent_alias, self.table_alias), fields, strict=True):
-                conditions.append(may_view(field.name, record_of(field.get_col(alias), compiler.query)))
-        added = [compile_or_constant(partial(compile_rule, compiler), WhereNode(conditions, AND))]
-        if self.filtered_relation:
-            added.append(compile_or_constant(compiler.compile, self.filtered_relation))
-        for condition, condition_params in added:
-            if condition:
-                sql, params = f"{sql} AND ({condition})", [*params, *condition_params]
-        return sql, params
+            return sql, params
+        try:
+            condition, condition_params = compiler.compile(viewable(self))
+        except FullResultSet:
+            return sql, params
+        except EmptyResultSet:
+            condition, condition_params = "1 = 0", ()
+        return f"{sql} AND ({condition})", [*params, *condition_params]
 
 
 class Viewable(Expression):
@@ -70,50 +52,17 @@ class Viewable(Expression):
         query = compiler.query
         used = (alias for alias in query.alias_map if query.alias_refcount[alias])
         table = query.alias_map[next(used, None) or query.get_initial_alias()]
-        return compile_rule(compiler, viewable(table))
-
-
-class PermissionCompiler(CTECompiler):
-    """Compile the query with hidden fields masked wherever they appear."""
-
-    def compile(self, node: Any) -> Sql:
-        result = super().compile(node)
-        if not isinstance(node, Col) or isinstance(node, PermissionColumn) or node.alias not in self.query.alias_map:
-            return result
-        return mask_column(self, node.target.name, record_of(node, self.query), result)
-
-    # `select_related` from a parent to its child reads the shared fields only once. But the child has a rule of its own
-    # for them, so here it reads them itself.
-
-    def get_default_columns(self, *args: Any, from_parent: type[Model] | None = None, **kwargs: Any) -> list[Col]:
-        return super().get_default_columns(*args, **kwargs)
-
-    @classmethod
-    def get_select_from_parent(cls, klass_info: dict[str, Any]) -> None:
-        """Nothing is left to take from the parent."""
+        return compiler.compile(viewable(table))
 
 
 class PermissionQuery(CTEQuery):
     """The query of every queryset that doesn't come from `Model.unscoped`."""
 
-    compiler_class = PermissionCompiler
     join_class = PermissionJoin
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.where.add(Viewable(), AND)
-
-    def resolve_ref(
-        self, name: str, allow_joins: bool = True, reuse: set[str] | None = None, summarize: bool = False
-    ) -> Any:
-        expression = super().resolve_ref(name, allow_joins, reuse, summarize)
-        # A subquery can compile these references without our join aliases or our compiler.
-        columns = {
-            col: PermissionColumn(col, record_of(col, self))
-            for col in self._gen_cols([expression])
-            if not isinstance(col, PermissionColumn) and col.alias in self.alias_map
-        }
-        return expression.replace_expressions(columns)
 
     def build_filter(self, *args: Any, **kwargs: Any) -> tuple[WhereNode, Collection[str]]:
         """Return the condition and the joins that it needs.
@@ -128,74 +77,6 @@ class PermissionQuery(CTEQuery):
                 read.add(alias)
                 alias = self.alias_map[alias].parent_alias
         return condition, read.intersection(joins)
-
-    def is_nullable(self, field: Field) -> bool:
-        """Say that any field can be empty, because it may be hidden. `exclude()` then keeps those records."""
-        return not field.primary_key or super().is_nullable(field)
-
-
-class PermissionColumn(Col):
-    """A reference resolved in a permission query, even if compiled in another query."""
-
-    def __init__(self, column: Col, record: tuple[type[Model], str | None]) -> None:
-        super().__init__(column.alias, column.target, column.output_field)
-        self.column = column
-        self.record = record
-        self.identity = column.identity  # Django matches references to the same selected column.
-        self.possibly_multivalued = column.possibly_multivalued
-
-    def relabeled_clone(self, relabels: dict[str, str]) -> PermissionColumn:
-        if self.alias is None:
-            return self
-        model, alias = self.record
-        col = PermissionColumn(self.column.relabeled_clone(relabels), (model, relabels.get(alias, alias)))
-        col.possibly_multivalued = self.possibly_multivalued
-        return col
-
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> Sql:
-        result = super().as_sql(compiler, connection)
-        return mask_column(compiler, self.target.name, self.record, result)
-
-
-def record_of(column: Col, query: Query) -> tuple[type[Model], str | None]:
-    """Find the record whose rule covers the column, following inheritance joins back to the child."""
-    model, alias = column.target.model, column.alias
-    while isinstance(join := query.alias_map.get(alias), PermissionJoin) and join.is_parent:
-        model, alias = join.join_field.model, join.parent_alias
-    return model, alias
-
-
-def may_view(name: str, record: tuple[type[Model], str | None]) -> WhereNode:
-    """Return the condition for viewing a field of a record. It is empty if the user sees the field in every one."""
-    model, alias = record
-    if _in_rule.get() or name not in (hidden := current_access().hidden_fields(model)):
-        return WhereNode()
-    return where(model, hidden[name], alias)
-
-
-def mask_column(compiler: SQLCompiler, name: str, record: tuple[type[Model], str | None], value: Sql) -> Sql:
-    """Replace a column's value with null where its record's rule hides that field."""
-    if not (visible := may_view(name, record)):
-        return value
-    condition, condition_params = compile_or_constant(partial(compile_rule, compiler), visible)
-    sql, params = value
-    return f"CASE WHEN {condition or '1 = 1'} THEN {sql} END", (*condition_params, *params)
-
-
-def compile_rule(compiler: SQLCompiler, condition: WhereNode) -> Sql:
-    """Write a condition from the rules, which count also for what the user may not view."""
-    with _in_rule.set(True):
-        return compiler.compile(condition)
-
-
-def compile_or_constant(write: Callable[[Any], Sql], condition: Any) -> Sql:
-    """Write a condition. It is empty if it always holds, and `1 = 0` if it never does."""
-    try:
-        return write(condition)
-    except FullResultSet:
-        return "", ()
-    except EmptyResultSet:
-        return "1 = 0", ()
 
 
 def viewable(table: Table) -> WhereNode:

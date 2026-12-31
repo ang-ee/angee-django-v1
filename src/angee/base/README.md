@@ -65,15 +65,15 @@ This is the final model, with the fields of every addon. [django-compose](https:
 
 ## Stored computed fields
 
-A field declared with `computedfields.models.computed` has one value for everyone. So it is calculated in `sudo`, from all records, whoever saves:
+A field declared with `computedfields.models.computed` has one value for everyone. Read other tables through `unscoped`, so that the value includes every record regardless of who saves or what was prefetched:
 
 ```python
 @computed(models.IntegerField(default=0), depends=[("items", ["amount"])], default_on_create=True)
 def total(self) -> int:
-    return self.items.aggregate(total=models.Sum("amount", default=0))["total"]
+    return Item.unscoped.filter(basket_id=self.pk).aggregate(total=models.Sum("amount", default=0))["total"]
 ```
 
-Ask the database, as here. `self.items.all()` may hold rows that were prefetched for the current user, without those they can't see.
+Using `self.items` would follow the current user's permissions or a filtered prefetch cache.
 
 For a total of what the current user can see, use a queryset annotation. Calculated fields work only on the default database.
 

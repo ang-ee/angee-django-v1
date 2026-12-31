@@ -21,8 +21,8 @@ def check_rule_files(app_configs: Sequence[AppConfig] | None, **kwargs: Any) -> 
     except ValidationError as error:
         return [Error(message, id="iam.E001") for message in error.messages]
     hint = (
-        "A permission named `change_` or `view_` and a field protects that field. "
-        "For a many-to-many field there is only `change_`: who sees a link depends on the rule of the linked model."
+        "A permission named `change_` and a field protects changing that field. "
+        "To hide sensitive fields from some users, put them on a related OneToOneField model with its own `view` rule."
     )
     return [
         Warning(f"{name} does nothing. It protects no field, and nothing else uses it.", hint=hint, id="iam.W001")

@@ -31,8 +31,8 @@ def method_mutation(
     def change_version(info: Info, id: record_id, version: int) -> Any:
         return resource.change(info, id, method, version=version)
 
-    if meta := getattr(method, "_django_fsm", None):
-        directives = [transition(meta), *directives]
+    if hasattr(method, "_django_fsm"):
+        directives = [transition(method), *directives]
     return strawberry.mutation(
         change_version if issubclass(resource.options["model"], VersionedMixin) else change,
         graphql_type=node | None,
@@ -41,8 +41,11 @@ def method_mutation(
     )
 
 
-def transition(meta: FSMMeta) -> Transition:
+def transition(method: Callable[..., Any]) -> Transition:
     """Return `@transition` for a mutation that calls this `django-fsm` transition."""
+    meta: FSMMeta | None = getattr(method, "_django_fsm", None)
+    if meta is None:
+        raise TypeError(f"{method} is not a django-fsm @transition.")
     choices: type[Choices] = cast(StateField, meta.field).choices_enum
     targets = {step.target for step in meta.transitions.values()}
     return Transition(

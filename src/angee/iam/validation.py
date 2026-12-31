@@ -158,14 +158,10 @@ def useless_permissions(policy: Policy) -> Iterable[str]:
     }
     used = {part.rpartition("->")[2] for part in parts}
     for model, definition in policy.by_model.items():
-        fields = {
-            # A many-to-many field has no value of its own to hide. The linked model's rule decides who sees the links.
-            "view": {field.name for field in model._meta.concrete_fields},
-            "change": {field.name for field in model._meta.get_fields()},
-        }
+        fields = {field.name for field in model._meta.get_fields()}
         for permission in definition.permissions.keys() - used - set(asked_by_methods(model).values()):
             verb, _, field = permission.partition("_")
-            if verb in fields and field and field not in fields[verb]:
+            if field and (verb == "view" or verb == "change" and field not in fields):
                 yield f"{definition.name}: {permission}"
 
 

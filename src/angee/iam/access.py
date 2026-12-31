@@ -3,7 +3,7 @@
 import logging
 from collections import defaultdict
 from collections.abc import Collection, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import reduce
 from operator import and_, or_
 from typing import Any
@@ -11,7 +11,8 @@ from typing import Any
 from django.apps import apps
 from django.contrib.auth import get_permission_codename
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection
+from django.db import DEFAULT_DB_ALIAS, connections
+from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Model, Q, QuerySet
 from django.db.models.signals import m2m_changed, post_delete, post_save
 from django.dispatch import receiver
@@ -51,24 +52,30 @@ def access_of(user: current_user.User) -> Access:
     access: Access | None
     access, hooks = cache.get(user.pk, (None, None))
     # A rollback may undo a change to access. Django then replaces its list of `on_commit` hooks, which tells us.
-    if access is None or hooks is not None and hooks is not connection.run_on_commit:
+    if access is None or hooks is not None and any(conn.run_on_commit is not saved for conn, saved in hooks):
         access = user.read_access()  # type: ignore[attr-defined]  # `iam.User` has it.
-        cache[user.pk] = access, connection.run_on_commit if changed_in_this_transaction() else None
+        changed = [
+            (conn, conn.run_on_commit)
+            for conn in connections.all(initialized_only=True)
+            if changed_in_this_transaction(conn)
+        ]
+        cache[user.pk] = access, changed or None
     return access
 
 
 @receiver([post_save, post_delete, m2m_changed, rows_written])
-def forget_access(sender: type[Model], **kwargs: Any) -> None:
+def forget_access(sender: type[Model], using: str = DEFAULT_DB_ALIAS, **kwargs: Any) -> None:
     """Read the access again at the next query, after a change to users, groups, roles, rules or grants."""
     models = sender._meta.concrete_model or sender, *sender._meta.all_parents  # The sender may be a proxy or a child.
     if any(model._meta.app_label in ("auth", "iam") for model in models):
         current_user.forget(Access)
-        connection.access_changed_in = connection.atomic_blocks[:1]  # type: ignore[attr-defined]
+        conn = connections[using]
+        conn.access_changed_in = conn.atomic_blocks[:1]  # type: ignore[attr-defined]
 
 
-def changed_in_this_transaction() -> bool:
+def changed_in_this_transaction(conn: BaseDatabaseWrapper) -> bool:
     """Say whether access changed since the outermost `atomic` began, which stands for the transaction."""
-    return connection.in_atomic_block and connection.atomic_blocks[:1] == getattr(connection, "access_changed_in", None)
+    return conn.in_atomic_block and conn.atomic_blocks[:1] == getattr(conn, "access_changed_in", None)
 
 
 @dataclass(eq=False)
@@ -81,40 +88,70 @@ class Access:
     permissions: set[str] = field(default_factory=set)  # Django's own, such as "notes.view_note", for every record.
     # Where they have which role, as {(content type, role): ids}. Without a content type, it is on the whole system.
     roles: dict[tuple[int | None, str], list[Ids]] = field(default_factory=dict)
+    expanded: bool = field(default=False, repr=False)
     conditions: dict[tuple[type[Model], str], Q] = field(default_factory=dict, init=False)
-    hidden: dict[type[Model], dict[str, Q]] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         """Add the roles that theirs imply, on the same records."""
+        if self.expanded:
+            return
         given, self.roles = self.roles, defaultdict(list)
-        for (type, role), records in given.items():
+        for (kind, role), records in given.items():
             for name in self.policy.with_implied(role):
-                self.roles[type, name] += records
+                self.roles[kind, name] += records
+        self.expanded = True
 
     @property
     def is_admin(self) -> bool:
         return (None, ADMIN) in self.roles
 
+    def holds_role(self, model: type[Model], pk: Any, role: str) -> bool:
+        """Say whether the user already holds `role` on this record, or everywhere."""
+        if (None, role) in self.roles:
+            return True
+        kind = ContentType.objects.get_for_model(model).pk
+        for ids in self.roles.get((kind, role), ()):
+            if isinstance(ids, QuerySet):
+                if ids.filter(object_id=pk).exists():
+                    return True
+            elif pk in ids:
+                return True
+        return False
+
     def before_writing(self, model: type[Model]) -> Access:
         """Return the access to ask while records of `model` are written.
 
         Whoever has many grants has the ids of their records as a query. A new grant would be in it, and so allow
-        itself. So read the ids before the write.
+        itself. So read each matching query once before the write.
         """
-        queries = [ids for records in self.roles.values() for ids in records if isinstance(ids, QuerySet)]
-        if not any(ids.model is model for ids in queries):
-            return self
-        roles: dict[tuple[int | None, str], list[Ids]] = {
-            place: [
-                set(ids.values_list("object_id", flat=True)) if isinstance(ids, QuerySet) else ids for ids in records
-            ]
-            for place, records in self.roles.items()
+        queries = {
+            id(ids): ids
+            for records in self.roles.values()
+            for ids in records
+            if isinstance(ids, QuerySet) and ids.model is model
         }
-        return replace(self, roles=roles)
+        if not queries:
+            return self
+        snapshots = {key: set(qs.values_list("object_id", flat=True)) for key, qs in queries.items()}
+        roles: dict[tuple[int | None, str], list[Ids]] = {
+            place: [snapshots.get(id(ids), ids) for ids in records] for place, records in self.roles.items()
+        }
+        return Access(
+            policy=self.policy,
+            users=self.users,
+            groups=self.groups,
+            permissions=self.permissions,
+            roles=roles,
+            expanded=True,
+        )
 
-    def rule_permissions(self) -> Iterator[str]:
-        """Yield the permissions the rules give on every record of a model."""
-        for model in apps.get_models():
+    def rule_permissions(self, app_label: str | None = None) -> Iterator[str]:
+        """Yield the permissions the rules give on every record of a model, or of one app."""
+        try:
+            models = apps.get_app_config(app_label).get_models() if app_label is not None else apps.get_models()
+        except LookupError:
+            return
+        for model in models:
             # A proxy can be asked under either name, e.g. auth.view_group and iam.view_group.
             rule = self.policy.by_model.get(model._meta.concrete_model, NO_RULE)
             for name in rule.permissions:
@@ -145,16 +182,6 @@ class Access:
                 logger.exception("The rule for %s can't be used, so nobody may %s.", model._meta.label, permission)
                 self.conditions[key] = NONE
         return self.conditions[key]
-
-    def hidden_fields(self, model: type[Model]) -> dict[str, Q]:
-        """Return the fields that they can't see in every record, each with the condition for where they can."""
-        model = model._meta.concrete_model or model
-        if model not in self.hidden:
-            rule = self.policy.by_model.get(model, NO_RULE)
-            names = [field.name for field in model._meta.concrete_fields if f"view_{field.name}" in rule.permissions]
-            conditions = {name: self.condition(model, f"view_{name}") for name in names}
-            self.hidden[model] = {name: q for name, q in conditions.items() if q != EVERY}
-        return self.hidden[model]
 
     def evaluate(self, model: type[Model], permission: str) -> Q:
         """Return the condition for a permission, such as `view = change + viewer + folder->view`."""
@@ -270,4 +297,4 @@ def without_joins(model: type[Model], condition: Q) -> Q:
 
 
 NOBODY = Access()
-EVERYTHING = Access(roles={(None, ADMIN): []})
+EVERYTHING = Access(roles={(None, ADMIN): []}, expanded=True)

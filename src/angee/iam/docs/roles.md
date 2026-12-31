@@ -76,13 +76,13 @@ company.grants.create(role=office, group=back_office)  # accountant and seller i
 
 ### Who may give a role
 
-Sharing a note is giving a role on it. Whoever has the permission `share` on a record gives and takes the roles on it, and sees who has them. The rule of the record says who that is:
+Sharing a note is giving a role on it. Whoever has the permission `share` on a record gives and takes roles on it, and sees who has them. The rule of the record says who that is:
 
 ```
 permission share = delete
 ```
 
-They can give any role that the record has, also one that may do more than they can. It is the same in Google Cloud, so give `share` only to those who may do everything with the record. Without a `share` in the rule, only admins give roles on it. Only they give roles on the system.
+By default, non-admins can only grant or revoke roles whose permissions they already hold on that record, and only roles that belong to that record's model. Admins can grant any role, and only admins give roles on the system unless the `iam/grant` rule says otherwise.
 
 This is itself a rule, the one for `iam/grant`, and you can edit it.
 

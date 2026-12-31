@@ -95,23 +95,48 @@ If a field has [a permission of its own](#fields), such as `change_folder`, that
 
 ## Fields
 
-All fields follow `view` and `change`, unless the rule has a permission for that field. Its name is `change_` or `view_` and the field:
+### Restricting edits to a field
+
+All fields follow `change`, unless the rule has a `change_<field>` permission for that field:
 
 ```
 permission change_pinned = folder->change
-permission view_remark = change
 ```
 
-| Name | Who doesn't have it |
-|---|---|
-| `change_pinned` | Can't change `pinned`, but still sees it. Whoever has it needs no `change` |
-| `view_remark` | Finds `remark` empty (`None`), and can't guess it by filtering, sorting or counting. They can't change it either |
+Whoever wrote a note may change its title, while only those who may change the folder can pin it. Whoever has `change_pinned` needs no `change` to pin a note. If one field in a `save()` isn't allowed, nothing is saved.
 
-So whoever wrote a note may change its title, but only those who may change the folder can pin it. If one field in a `save()` isn't allowed, nothing is saved. Saving a note whose `remark` you can't see leaves the remark as it is.
+On creation (`add`), someone without `change_<field>` may leave the field at its untouched default:
 
-`update(title=F("remark"))` would show them the remark, and `update(remark="…")` whether a guess is right. So both raise `PermissionDenied`, unless the user may see `remark` on every selected record. The same goes for `note.title = F("remark")` and then `note.save()`.
+- A static `default` (such as `False` or `0`), or blank/null when there is no default.
+- `auto_now_add`, a `CurrentUserField` matching the signed-in user, or a non-editable callable default (`editable=False`, such as `created_at` or a generated UUID).
 
-A many-to-many field has only `change_`, such as `change_tags`. Who sees a tag depends on the rule for tags.
+An editable field with a callable default requires `change_<field>` on creation too; mark generated fields `editable=False`, as in Django.
+
+A many-to-many field works the same way, such as `change_tags`.
+
+### Hiding sensitive fields
+
+Keep sensitive columns (such as compensation, bank account numbers, or internal workflow state) on a separate model linked with a `OneToOneField` (keeping `BaseModel`'s own `id`, without `primary_key=True`), protected by its own `view` rule:
+
+```python
+class EmployeePay(BaseModel):
+    employee = models.OneToOneField("people.Employee", models.CASCADE, related_name="pay")
+    hourly_cost = models.DecimalField(max_digits=10, decimal_places=2)
+```
+
+```
+definition people/employee_pay {
+    relation employee: people/employee
+
+    permission view = employee->change
+    permission change = employee->change
+}
+```
+
+How `employee.pay` behaves follows the [same query contract](queries.md#what-isnt-filtered-or-checked) as every other relation:
+
+- **Scoped:** GraphQL queries, filters and mutations (which declare `pay: EmployeePay | None` and load via `select_related`), `EmployeePay.objects`, `Employee.objects.select_related("pay")` (raises `ObjectDoesNotExist` when hidden), `Prefetch("pay", EmployeePay.objects.all())`, and `filter`/`order_by`/`aggregate` through `pay`.
+- **Not scoped:** lazy `employee.pay` on an instance loaded without `select_related("pay")`, and plain `prefetch_related("pay")` — Django reads both through `unscoped`. Use `select_related("pay")` or Django's `fetch_mode(FETCH_RAISE)` in Python code that handles untrusted access.
 
 ## Methods
 

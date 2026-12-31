@@ -16,6 +16,7 @@ There are two ways to get `view`: `viewer` alone, or `folder->view` and `publish
 """
 
 import json
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cache, cached_property, reduce
@@ -114,16 +115,10 @@ class Definition:
 
     @classmethod
     def closed(cls, name: str) -> Definition:
-        """Return what takes the place of a rule that can't be read. Only admins may do anything, or see any field."""
+        """Return what takes the place of a rule that can't be read. Only admins may do anything."""
         model = model_of(name)
         fields = [field.name for field in model._meta.concrete_fields if not field.primary_key] if model else []
-        names = (
-            "view",
-            "add",
-            "change",
-            "delete",
-            *(f"{verb}_{field}" for verb in ("view", "change") for field in fields),
-        )
+        names = ("view", "add", "change", "delete", *(f"change_{field}" for field in fields))
         return cls(name, {}, {permission: [] for permission in names}).with_admin()
 
     def as_json(self) -> dict[str, Any]:
@@ -194,6 +189,21 @@ class Definition:
             if any(part.partition("->")[0] == relation for way in self.expand(permission)[1] for part in way)
         }
         return {permission for permission in given if given & self.expand(permission)[0] == {permission}}
+
+    def given_by_roles(self, roles: Collection[str]) -> set[str]:
+        """Return the permissions of this model that holding any of `roles` can give."""
+        names = {
+            relation.name
+            for relation in self.relations.values()
+            if relation.source is Source.ROLE and f"{self.name}#{relation.name}" in roles
+        }
+        if not names:
+            return set()
+        return {
+            permission
+            for permission in self.permissions
+            if any(part in names for way in self.expand(permission)[1] for part in way)
+        }
 
 
 @dataclass(frozen=True)
@@ -292,8 +302,11 @@ def condition_as_q(condition: list[Any]) -> Q:
             return reduce(and_ if word == "and" else or_, map(condition_as_q, parts))
         case ["==", name, value]:
             return Q(**{name: value})
+        case ["!=", name, None]:
+            return ~Q(**{name: None})
         case ["!=", name, value]:
-            return ~Q(**{name: value})
+            # Django's `~Q(field=value)` matches NULL too; NULL is unknown, so it must not satisfy `!=`.
+            return Q(**{f"{name}__isnull": False}) & ~Q(**{name: value})
     raise ValueError(f"Not a condition: {condition}")
 
 

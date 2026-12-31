@@ -5,14 +5,18 @@ from unittest import mock
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
-from django.db import transaction
-from django.db.models import F, OuterRef, Subquery
+from django.db import connection, transaction
+from django.db.models import F, Prefetch
+from django.db.models.fetch_modes import FETCH_RAISE, FieldFetchBlocked
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from angee.base.current_user import sudo, user_context
 from angee.graphql.changes import mutation_tables
 from angee.graphql.schemas import schemas
 from angee.iam import zed
+from angee.iam.access import access_of
 from angee.iam.models import Grant, Role, User, ZedDefinition
 from examples.notes.models import Folder, Note
 
@@ -54,7 +58,7 @@ class PermissionTests(TestCase):
                     perm = f"notes.{name}_{model._meta.model_name}"
                     self.assertEqual({record.pk for record in records if user.has_perm(perm, record)}, ids)
 
-    def test_sharing(self) -> None:
+    def test_sharing_and_no_escalation(self) -> None:
         viewer = Role.unscoped.get(name="notes/note#viewer")
         with user_context(self.bob), self.assertRaises(PermissionDenied):
             Grant.objects.create(role=viewer, user=self.bob, record=self.private)
@@ -67,13 +71,48 @@ class PermissionTests(TestCase):
         with user_context(self.bob):
             self.assertNotIn(self.private, Note.objects.all())
 
+        # Someone with `share` cannot grant a role whose permissions they lack, nor a role of another model.
+        with user_context(self.admin):
+            rule = ZedDefinition.objects.get(name="notes/note").as_zed()
+            zed.save(
+                rule.replace(
+                    "relation editor: iam/user | iam/group#member",
+                    "relation editor: iam/user | iam/group#member\n    relation owner: iam/user | iam/group#member",
+                )
+                .replace("permission delete = created_by", "permission delete = created_by + owner")
+                .replace("permission share = delete", "permission share = delete + editor")
+            )
+            owner = Role.objects.get(name="notes/note#owner")
+            system_admin = Role.objects.get(name="iam/system#admin")
+        with user_context(self.bob):
+            for bad_role in (owner, system_admin):
+                with self.assertRaises(PermissionDenied):
+                    self.plan.grants.create(role=bad_role, user=self.bob)
+            self.plan.grants.create(role=viewer, user=self.alice)
+
+        # Bulk delegation checks all grants for a target model in one batched query, not one per record.
+        with user_context(self.alice):
+            notes = list(Note.objects.filter(folder__name="Private")[:4])
+            # Warm access cache before counting queries for the bulk grant itself.
+            access_of(self.alice).condition(Grant, "add")
+            with CaptureQueriesContext(connection) as queries:
+                Grant.objects.bulk_create([Grant(role=viewer, user=self.bob, record=note) for note in notes])
+            note_checks = [q for q in queries if "notes_note" in q["sql"] and "iam_grant" not in q["sql"]]
+            self.assertEqual(len(note_checks), 1)
+
     @mock.patch("angee.iam.models.grant.MANY", 0)  # As if Bob had many.
     def test_a_grant_cannot_allow_itself(self) -> None:
         editor = Role.unscoped.get(name="notes/note#editor")
         with user_context(self.admin):
             rule = ZedDefinition.objects.get(name="notes/note").as_zed()
             zed.save(rule.replace("permission share = delete", "permission share = editor"))
+            helper = Role.objects.create(name="note_helper")
+            helper.implies.add(editor)
+            self.plan.grants.create(role=helper, user=self.bob)
         with user_context(self.bob):
+            snapshot = access_of(self.bob).before_writing(Grant)
+            # Implied roles are not expanded a second time by `before_writing`.
+            self.assertEqual(len(snapshot.roles[self.plan.grants.get(role=helper).content_type_id, editor.name]), 2)
             Grant.objects.create(role=editor, user=self.alice, record=self.plan)
             grants = [Grant(role=editor, user=self.bob, record=self.private)]
             for write in (grants[0].save, lambda: Grant.objects.bulk_create(grants)):
@@ -88,6 +127,7 @@ class PermissionTests(TestCase):
         with user_context(self.bob):
             self.assertIn(self.private, Note.objects.all())
             self.assertTrue(self.bob.has_module_perms("notes"))
+            self.assertFalse(self.bob.has_module_perms("nonexistent"))
             self.assertIn("notes.view_note", self.bob.get_all_permissions())
             with self.assertRaises(PermissionDenied):
                 self.private.save()
@@ -112,12 +152,14 @@ class PermissionTests(TestCase):
     def test_refused_changes_leave_everything_as_it_was(self) -> None:
         with user_context(self.bob):
             note = Note.objects.get(pk=self.shared.pk)
+            original_version = note.version
             note.title = "Mine"
             shared = Note.objects.filter(pk=note.pk)
             new = Note(title="Mine", folder=note.folder)
             for write in (note.save, note.delete, new.save, lambda: shared.update(title="Mine"), shared.delete):
                 with self.assertRaises(PermissionDenied):
                     write()
+            self.assertEqual(note.version, original_version)
             self.assertEqual(shared.get().title, self.shared.title)
             self.assertFalse(Note.objects.filter(title="Mine").exists())
 
@@ -137,31 +179,98 @@ class PermissionTests(TestCase):
                 with self.assertRaises(PermissionDenied):
                     write()
 
-    def test_a_hidden_field_in_a_subquery_and_an_update(self) -> None:
+        # Deterministic creation semantics for `change_<field>`: no fresh model instantiation or extra default calls.
         with user_context(self.admin):
             rule = ZedDefinition.objects.get(name="notes/note").as_zed()
-            zed.save(rule.replace("permission view =", "permission view_body = delete\n    permission view ="))
-        with user_context(self.bob):
-            notes = Note.objects.filter(pk=self.plan.pk, body__isnull=True)
-            # The inner query is unscoped. Its reference to the outer note still belongs to Bob's query.
-            copy = Note.unscoped.filter(pk=OuterRef("pk")).annotate(text=OuterRef("body")).values("text")
-            note = notes.annotate(copied=Subquery(copy)).get()
-            self.assertIsNone(note.body)
-            self.assertIsNone(note.copied)
-            self.assertEqual(notes.update(title="Updated"), 1)
-            self.assertEqual(notes.get().title, "Updated")
-            self.assertIn(note, Note.objects.exclude(body="Anything"))
-            for values in ({"title": F("body")}, {"body": "A guess"}):
-                with self.assertRaises(PermissionDenied):
-                    notes.update(**values)
-            note.title = F("body")
+            zed.save(
+                rule.replace(
+                    "permission view =",
+                    "permission change_created_at = nil\n"
+                    "    permission change_created_by = nil\n"
+                    "    permission change_body = nil\n"
+                    "    permission view =",
+                )
+            )
+        with user_context(self.alice):
+            field = Note._meta.get_field("created_at")
+            calls = 0
+            real_now = timezone.now
+
+            def counted_now() -> Any:
+                nonlocal calls
+                calls += 1
+                return real_now()
+
+            with (
+                mock.patch.object(field, "default", counted_now),
+                mock.patch.object(field, "_get_default", counted_now),
+            ):
+                created = Note.objects.create(title="Fresh", folder=self.plan.folder)
+            self.assertEqual(created.title, "Fresh")
+            self.assertEqual(calls, 1)  # Ran once for the record itself, never again during permission checking.
             with self.assertRaises(PermissionDenied):
-                note.save(update_fields=["title"])
+                Note.objects.create(title="Forged", folder=self.plan.folder, created_by=self.bob)
+            with self.assertRaises(PermissionDenied):
+                Note.objects.create(title="Injected", folder=self.plan.folder, body="not default")
+
+    def test_not_equal_caveat_excludes_null(self) -> None:
+        with user_context(self.admin):
+            zed.save(
+                'caveat notes/other_name(name string) { name != "Private" }\n'
+                "definition notes/folder {\n"
+                "    relation created_by: iam/user\n"
+                "    relation parent: notes/folder\n"
+                "    relation other: iam/user:* with notes/other_name\n"
+                "    permission view = created_by + other\n"
+                "    permission add = created_by\n"
+                "    permission change = created_by\n"
+                "    permission delete = created_by\n"
+                "    permission share = delete\n"
+                "}\n"
+            )
+        with user_context(self.bob):
+            self.assertNotIn(self.plan.folder_id, set(Folder.objects.values_list("pk", flat=True)))
+            self.assertIn(Folder.objects.get(name="Ideas").pk, set(Folder.objects.values_list("pk", flat=True)))
+            caveat_q = zed.parse('caveat notes/c(title string) { title != "x" }').caveats["notes/c"].q
+            self.assertIn("title__isnull", str(caveat_q))
+
+    def test_mixed_operators_require_brackets(self) -> None:
+        with self.assertRaises(ValidationError):
+            zed.parse("definition notes/note { permission view = a & b + c }")
+        with self.assertRaises(ValidationError):
+            zed.parse("definition notes/note { permission view = a + b & c }")
 
     def test_a_link_to_a_hidden_record_keeps_the_row(self) -> None:
         with user_context(self.bob):  # He can't see the folder.
             note = Note.objects.select_related("folder").get(folder=self.plan.folder_id, pk=self.plan.pk)
             self.assertIsNone(note.folder)
+            prefetched = Note.objects.prefetch_related(Prefetch("folder", Folder.objects.all())).get(pk=self.plan.pk)
+            self.assertIsNone(prefetched.folder)
+            self.assertFalse(Note.objects.filter(folder__name="Private").exists())
+            strict = Note.objects.fetch_mode(FETCH_RAISE).get(pk=self.plan.pk)
+            with self.assertRaises(FieldFetchBlocked):
+                _ = strict.folder
+            # GraphQL queries, filters and mutations all keep the hidden link as null.
+            query_result = schemas["console"].execute_sync(
+                "query($id: String!) { notes_notes_by_pk(id: $id) { title folder { name } } }",
+                variable_values={"id": self.plan.sqid},
+            )
+            self.assertIsNone(query_result.errors)
+            self.assertEqual(query_result.data, {"notes_notes_by_pk": {"title": "Plan", "folder": None}})
+            filter_result = schemas["console"].execute_sync(
+                "query($folder: String!) { "
+                "notes_notes(where: {folder: {id: {_eq: $folder}}}) { title folder { name } } }",
+                variable_values={"folder": self.plan.folder.sqid},
+            )
+            self.assertIsNone(filter_result.errors)
+            self.assertEqual(filter_result.data, {"notes_notes": []})
+            mutation_result = schemas["console"].execute_sync(
+                "mutation($id: String!, $v: Int!) { update_notes_notes_by_pk("
+                'pk_columns: {id: $id}, _set: {title: "Plan 2", version: $v}) { title folder { name } } }',
+                variable_values={"id": self.plan.sqid, "v": self.plan.version},
+            )
+            self.assertIsNone(mutation_result.errors)
+            self.assertEqual(mutation_result.data, {"update_notes_notes_by_pk": {"title": "Plan 2", "folder": None}})
         with user_context(self.admin):
             self.assertEqual(Note.objects.filter(pk=self.plan.pk, folder__name="Private").update(title="Updated"), 1)
 

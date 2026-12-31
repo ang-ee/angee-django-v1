@@ -17,10 +17,10 @@ from django.core.exceptions import PermissionDenied
 from django.db import router, transaction
 from django.db.models import BooleanField, ExpressionWrapper, Model, Q, QuerySet
 from django.db.models.signals import m2m_changed
-from django.db.models.sql import Query
 from django.dispatch import receiver
 
 from angee.base import current_user
+from angee.base.fields import CurrentUserField
 from angee.base.models.stamped import auto_now_fields
 from angee.iam.access import EVERY, NO_RULE, Access, current_access, either
 from angee.iam.cte import CTEQuery
@@ -55,14 +55,13 @@ class Writer:
         """Return the condition on a stored record for changing one of its fields.
 
         A field that gives access, such as `owner` or `folder`, needs all that it gives. Whoever may delete the record
-        may change it too, because they could also make a new one. Nobody changes a field that they can't see.
+        may change it too, because they could also make a new one.
         """
-        visible = self.access.hidden_fields(self.model).get(field, EVERY)
         if f"change_{field}" in self.rule.permissions:
-            return visible & self.condition(f"change_{field}")
+            return self.condition(f"change_{field}")
         given = self.rule.given_by(self.links[field]) if field in self.links else set()
         enough = either([self.condition("delete"), reduce(and_, map(self.condition, given), EVERY)])
-        return visible & self.condition("change") & enough
+        return self.condition("change") & enough
 
     def leads_to_record(self, field: str) -> bool:
         """Say whether a field leads to a record that gives access, such as `folder`."""
@@ -91,16 +90,6 @@ class Writer:
             rows = rows.select_for_update(of=("self",), no_key=True)
         return {row["pk"]: row for row in rows.annotate(**answers).values("pk", *fields, *answers)}
 
-    def hidden_values(self, record: Model) -> dict[str, Any]:
-        """Return what the database holds in the fields of this record that the user can't see."""
-        loaded = record.__dict__
-        columns = {field.name: field.attname for field in self.model._meta.concrete_fields if field.attname in loaded}
-        fields = {name: q for name, q in self.access.hidden_fields(self.model).items() if name in columns}
-        if not fields:
-            return {}
-        rows = self.read([record.pk], fields, **{f"may_view_{name}": q for name, q in fields.items()})
-        return {columns[name]: row[name] for row in rows.values() for name in fields if not row[f"may_view_{name}"]}
-
     def require(self, permission: str, ids: Collection[Any]) -> None:
         """Raise `PermissionDenied` unless the user has a permission on all of these stored records."""
         if ids and self.condition(permission) != EVERY:
@@ -115,25 +104,10 @@ class Writer:
             raise PermissionDenied(f"You may not change the {name} of this {options.verbose_name}.")
         raise PermissionDenied(f"You may not {permission.replace('_', ' ')} this {options.verbose_name}.")
 
-    def to_assign(self, names: set[str], values: dict[str, Any], query: Query | None) -> Q:
-        """Return the condition on a stored record for giving its fields these values.
-
-        `title=F("body")` would show the body. In an `update()`, `body="…"` would tell whether a guess is right: with
-        the stored value, nothing changes. So both need permission to see the body.
-        """
-        hidden = self.access.hidden_fields(self.model)
-        if not hidden:
-            return EVERY
-        read = set(names) if query else set()
-        fields = [self.model._meta.get_field(name) for name in names]
-        assigned = [values.get(field.name, values.get(field.attname)) for field in fields]  # type: ignore[union-attr]
-        # Resolved on a copy, for the annotations of the query. Django resolves them again when it writes.
-        query = query.clone() if query else Query(self.model)
-        expressions = [
-            value.resolve_expression(query, for_save=True) for value in assigned if hasattr(value, "resolve_expression")
-        ]
-        read |= {column.target.name for column in query._gen_cols(expressions, include_external=True)}
-        return reduce(and_, (hidden[name] for name in read & hidden.keys()), EVERY)
+    def check_model_write(self, ids: Collection[Any]) -> None:
+        """Run any model-specific permission checks declared via `check_write`."""
+        if ids and (check := getattr(self.model, "check_write", None)):
+            check(self, ids)
 
     def saving_parents(self, record: Model) -> Iterator[AbstractContextManager[None]]:
         """Yield the checks for parents that a new child takes over, as in `Doc(page_ptr=page)` with a stored page.
@@ -147,7 +121,7 @@ class Writer:
             above = Writer(self.access, parent, self.using)
             id = parent._meta.pk.value_from_object(record)
             if id is not None and above.read([id]):
-                yield above.saving(lambda id=id: [id], values=record.__dict__)
+                yield above.saving(lambda id=id: [id])
 
     @contextmanager
     def saving(
@@ -155,9 +129,6 @@ class Writer:
         ids: Callable[[], Collection[Any]],
         fields: Collection[str] | None = None,
         by_method: Collection[str] = (),
-        *,
-        values: dict[str, Any] | None = None,
-        query: Query | None = None,
     ) -> Iterator[None]:
         """Ask for `change` on the stored records before a write, and for `add` on the new ones after it.
 
@@ -166,33 +137,34 @@ class Writer:
         """
         by_method = set(by_method)
         written = written_fields(self.model, fields)
-        # `change_title` counts instead of `change`. A link or a hidden field needs more than `change`.
+        # `change_title` counts instead of `change`. A link needs more than `change`.
         own_permission = {name for name in written if f"change_{name}" in self.rule.permissions}
-        separate = own_permission | written & {*self.links, *self.access.hidden_fields(self.model)}
+        separate = own_permission | written & self.links.keys()
         may_change = {f"may_change_{name}": self.to_change(name) for name in separate}
         # If a field can do without `change`, it matters which of all the others really changed.
         needs_change = not own_permission and not by_method
         compared = separate if needs_change else written
 
         change = EVERY if self.is_free("change") else self.condition("change")
-        may_assign = self.to_assign(written, values or {}, query)
-        before = self.read(self.to_ask(ids()), compared, True, may_change=change, may_assign=may_assign, **may_change)
-        for old in before.values():
-            if not old["may_assign"] or needs_change and not old["may_change"]:
-                self.refuse("change")
+        before = self.read(self.to_ask(ids()), compared, lock=True, may_change=change, **may_change)
+        if needs_change and not all(old["may_change"] for old in before.values()):
+            self.refuse("change")
+        self.check_model_write(list(before))
         yield
         saved = ids()
         if None in saved:  # The database didn't say which records it made, so there is nothing to ask about.
             self.refuse("add")
+        to_check = self.to_ask(saved)
         if not compared and before.keys() == set(saved):  # There is nothing else to ask.
+            self.check_model_write(to_check)
             return
         add = EVERY if self.is_free("add") else self.condition("add")
-        for id, new in self.read(self.to_ask(saved), compared, may_add=add, **may_change).items():
+        for id, new in self.read(to_check, compared, may_add=add, **may_change).items():
             if not (old := before.get(id)):
                 if not new["may_add"]:
                     self.refuse("add")
                 for name in sorted(own_permission - by_method):
-                    if not new[f"may_change_{name}"] and not fills_itself(self.model, name, new[name]):
+                    if not new[f"may_change_{name}"] and not is_default_on_create(self.model, name, new[name]):
                         self.refuse("change", name)
                 continue
             changed = {name for name in compared if old[name] != new[name]} - by_method
@@ -204,6 +176,7 @@ class Writer:
                     self.refuse("change", name)
                 if self.leads_to_record(name) and not new["may_add"]:
                     self.refuse("add")
+        self.check_model_write(to_check)
 
 
 def writer_for(model: type[Model], using: str | None = None) -> Writer | None:
@@ -225,7 +198,7 @@ def checked_save(
     with transaction.atomic(using), ExitStack() as checks:
         for parent in writer.saving_parents(record):
             checks.enter_context(parent)
-        checks.enter_context(writer.saving(lambda: [record.pk], fields, by_method, values=record.__dict__))
+        checks.enter_context(writer.saving(lambda: [record.pk], fields, by_method))
         yield
 
 
@@ -236,10 +209,20 @@ def written_fields(model: type[Model], names: Collection[str] | None) -> set[str
     return {field.name for field in fields if names is None or field.name in names or field.attname in names}
 
 
-def fills_itself(model: type[Model], name: str, value: Any) -> bool:
-    """Say whether a new record has this value without anyone choosing it: a default, the current user or the time."""
+def is_default_on_create(model: type[Model], name: str, value: Any) -> bool:
+    """Say whether a new record's field holds its untouched default, without running any callables."""
     field: Any = model._meta.get_field(name)
-    return getattr(field, "auto_now_add", False) or value == field.pre_save(model(), add=True)
+    if isinstance(field, CurrentUserField):
+        user = current_user.get_signed_in_user()
+        return bool(value == (user.pk if user else None))
+    if getattr(field, "auto_now_add", False):
+        return True
+    if field.has_default():
+        default = field.default
+        if callable(default):
+            return not field.editable
+        return bool(value == (default.pk if isinstance(default, Model) else default))
+    return bool(value == ("" if field.empty_strings_allowed else None))
 
 
 @contextmanager
@@ -264,8 +247,10 @@ def checked(
         matching = records.order_by().values_list("pk", flat=True)
         ids = list(matching)
         if permission == "delete":
+            to_delete = writer.to_ask(ids)
             if not writer.is_free("delete"):
-                writer.require("delete", writer.to_ask(ids))
+                writer.require("delete", to_delete)
+            writer.check_model_write(to_delete)
             with current_user.sudo():  # Django also deletes or empties what depends on them.
                 yield model._base_manager.using(using).filter(pk__in=ids)
             return
@@ -273,11 +258,10 @@ def checked(
         for name in values:
             if model._meta.get_field(name).primary_key:  # type: ignore[union-attr]
                 writer.refuse("change", name)  # The records would have other ids afterwards, and escape the check.
-        with writer.saving(lambda: ids, values.keys(), values=values, query=records.query):
+        with writer.saving(lambda: ids, values.keys()):
             # Now they are locked. Somebody else may have changed them just before, so that some no longer match.
             still = list(matching.filter(pk__in=ids))
-            # Replace the filters, which Django would run again without hiding fields. But keep the annotations, for
-            # `update(title=F("new_title"))`.
+            # Update only the locked ids while keeping annotations for expressions such as `update(title=F("alias"))`.
             rows = records.all()
             rows.query.clear_where()
             rows.query.reset_refcounts({})

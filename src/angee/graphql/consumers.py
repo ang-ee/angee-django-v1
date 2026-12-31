@@ -20,12 +20,16 @@ logger = logging.getLogger(__name__)
 class GraphQLConsumer(GraphQLWSConsumer):
     """Answers GraphQL on a WebSocket, for as long as the user who opened it is signed in."""
 
+    checking: asyncio.Task[None] | None = None
+
     async def connect(self) -> None:
         await super().connect()
-        self.checking = asyncio.create_task(self.check_user())
+        if self.scope["user"].is_authenticated:
+            self.checking = asyncio.create_task(self.check_user())
 
     async def disconnect(self, code: int) -> None:
-        self.checking.cancel()
+        if self.checking:
+            self.checking.cancel()
         await super().disconnect(code)
 
     async def check_user(self) -> None:

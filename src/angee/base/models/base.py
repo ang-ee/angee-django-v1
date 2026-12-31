@@ -17,7 +17,6 @@ from django.db.models.options import Options
 from django.db.models.sql import Query
 from django_compose.models import Composable
 
-from angee.base.current_user import sudo
 from angee.base.fields import SqidField
 from angee.base.models.stamped import StampedQuerySet, auto_now_fields
 from angee.base.models.state import StateMixin
@@ -26,10 +25,6 @@ from angee.base.models.user_stamped import UserStampedMixin
 from angee.base.signals import rows_written
 
 TITLES = ("title", "name", "label", "display_name")
-
-# A computed value is the same for everyone, so it is calculated from all records, whoever saves.
-active_resolver._compute = sudo(active_resolver._compute)  # type: ignore[method-assign]
-active_resolver._bulk_updater = sudo(active_resolver._bulk_updater)  # type: ignore[method-assign]
 
 
 class BaseQuerySet[M: models.Model](StampedQuerySet[M]):
@@ -100,6 +95,8 @@ class BaseQuerySet[M: models.Model](StampedQuerySet[M]):
             update_computedfields(obj)
         objs = super().bulk_create(objs, *args, **kwargs)
         if active_resolver.get_model_updates(self.model):
+            if self.db != DEFAULT_DB_ALIAS:
+                raise NotSupportedError("django-computedfields would write the new values to the default database.")
             rows = self.model._base_manager.using(self.db).filter(pk__in=[obj.pk for obj in objs])
             update_dependent(rows, update_local=False)
         return objs
@@ -203,7 +200,7 @@ class BaseModel(
                     f"{manager} does not use BaseQuerySet.",
                     hint="Extend BaseQuerySet, and list BaseModel before plain mixins, to keep bulk writes correct.",
                     obj=cls,
-                    id="angee.E001",
+                    id="base.E001",
                 )
                 for manager in managers
                 if not isinstance(manager.get_queryset(), BaseQuerySet)
@@ -214,8 +211,8 @@ class BaseModel(
     def _check_options(cls) -> Iterator[checks.CheckMessage]:
         title, search = cls._meta.title_field, cls._meta.search_fields or []
         if title and not hasattr(cls, title):
-            yield checks.Error(f"title_field refers to '{title}', which doesn't exist.", obj=cls, id="angee.E002")
+            yield checks.Error(f"title_field refers to '{title}', which doesn't exist.", obj=cls, id="base.E002")
         try:
             cls._base_manager.values(*search)
         except FieldError as error:
-            yield checks.Error(f"search_fields: {error}", obj=cls, id="angee.E003")
+            yield checks.Error(f"search_fields: {error}", obj=cls, id="base.E003")

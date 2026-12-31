@@ -20,9 +20,9 @@ GRAMMAR = r"""
     relation: "relation" NAME ":" allowed ("|" allowed)*
     allowed: ANY | EVERYONE ["with" TYPE] | TYPE ["#" NAME]
     permission: "permission" NAME "=" _expression
-    _expression: either | both
-    both: either ("&" either)+
-    either: _part ("+" _part)*
+    _expression: _part | either | both
+    either: _part ("+" _part)+
+    both: _part ("&" _part)+
     _part: reference | nil | "(" _expression ")"
     reference: NAME ["->" NAME]
     nil: "nil"

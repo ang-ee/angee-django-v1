@@ -28,7 +28,7 @@ def check_schema_files(app_configs: Sequence[AppConfig] | None, **kwargs: Any) -
                 yield checks.Error(
                     f"{package.__name__} is a file, so no schema uses it.",
                     hint=f"Move it into a folder: schema/{settings.GRAPHQL_SCHEMAS[0]}.py.",
-                    id="angee.E004",
+                    id="graphql.E001",
                 )
             continue
         for file in iter_modules(package.__path__, f"{package.__name__}."):
@@ -37,7 +37,7 @@ def check_schema_files(app_configs: Sequence[AppConfig] | None, **kwargs: Any) -
                 yield checks.Warning(
                     f"{file.name} belongs to no schema.",
                     hint=f"Add '{name}' to GRAPHQL_SCHEMAS, or correct the name of the file.",
-                    id="angee.W001",
+                    id="graphql.W001",
                 )
 
 
